@@ -1,0 +1,12 @@
+# Raw licensed GRID data — never commit
+*.zst
+*.jsonl
+data/raw/
+
+# Local clutter
+.DS_Store
+node_modules/
+dist/
+.venv/
+__pycache__/
+.env
