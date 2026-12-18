@@ -2,6 +2,7 @@
 *.zst
 *.jsonl
 data/raw/
+web/public/data/*.json
 
 # Local clutter
 .DS_Store
@@ -9,4 +10,5 @@ node_modules/
 dist/
 .venv/
 __pycache__/
+.pytest_cache/
 .env
