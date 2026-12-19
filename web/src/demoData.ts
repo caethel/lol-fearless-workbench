@@ -3,11 +3,14 @@ import {
   type Champion,
   type DraftSlotRoleCounts,
   type DraftSlotRoleMatrix,
+  type ObjectiveCounts,
+  type ObjectiveData,
   type Role,
   type RoleSplitStats,
   type SliceData,
   type Team,
   type YearSlice,
+  objectiveKeys,
 } from './lib/sliceData'
 
 const championNames = [
@@ -218,6 +221,58 @@ const teams: Team[] = teamNames.map((name, index) => {
   }
 })
 
+function makeObjectiveCounts(n: number, winRate: number): ObjectiveCounts {
+  const aheadN = Math.floor(n * 0.36)
+  const evenN = Math.floor(n * 0.36)
+  const behindN = n - aheadN - evenN
+  const aheadWins = Math.round(aheadN * Math.min(0.9, winRate + 0.08))
+  const evenWins = Math.round(evenN * winRate)
+  const behindWins = Math.round(behindN * Math.max(0.1, winRate - 0.08))
+  return {
+    ahead: { n: aheadN, wins: aheadWins },
+    even: { n: evenN, wins: evenWins },
+    behind: { n: behindN, wins: behindWins },
+    total: { n, wins: aheadWins + evenWins + behindWins },
+  }
+}
+
+function makeObjectiveSlice(year: YearSlice): ObjectiveData[YearSlice] {
+  const leagueBase = year === 'all' ? 200 : 100
+  const teamBase = year === 'all' ? 8 : 4
+  return {
+    league: Object.fromEntries(objectiveKeys.map((key, index) => [
+      key, makeObjectiveCounts(leagueBase + index * 8, 0.5 + index * 0.01),
+    ])) as ObjectiveData[YearSlice]['league'],
+    teams: Object.fromEntries(teams.map((team, teamIndex) => [
+      team.id,
+      Object.fromEntries(objectiveKeys.map((key, objectiveIndex) => [
+        key, makeObjectiveCounts(teamBase + teamIndex + objectiveIndex % 3, 0.48 + teamIndex * 0.01),
+      ])),
+    ])) as ObjectiveData[YearSlice]['teams'],
+    team_games: Object.fromEntries(teams.map((team) => [
+      team.id, year === 'all' ? team.gamesPlayed : team.gamesPlayedByYear['2026'],
+    ])),
+  }
+}
+
+const objectives: ObjectiveData = {
+  meta: {
+    gold_band: 1_000,
+    excluded_mechanics: ['Atakhan', 'Blood Roses', 'Feats of Strength', 'Baron buff corruption'],
+    objective_definitions: {
+      baron: 'Each objective kill event.',
+      elder_dragon: 'Each objective kill event.',
+      elemental_drake: 'Specific elemental drake events only; generic dragon triggers are ignored.',
+      rift_herald: 'Each objective kill event.',
+      void_grubs: 'Each event counts one individual grub kill, not one spawn.',
+    },
+    sample_unit: 'n and wins count objective kill events.',
+    void_grubs_counting: 'Each event counts one individual grub kill, not one spawn.',
+  },
+  all: makeObjectiveSlice('all'),
+  y2026: makeObjectiveSlice('y2026'),
+}
+
 const games = 200
 const blueWins = 108
 const redWins = games - blueWins
@@ -239,4 +294,4 @@ export const demoData: SliceData = parseSliceData(champions, teams, {
     priorDisagreementRate: 75 / (games * 10),
     deltaConfidence: { min: 0.05, p25: 0.7, p50: 1.4, p75: 2.1, p90: 3.2, p95: 4.1, max: 6.7 },
   },
-})
+}, objectives)

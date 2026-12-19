@@ -1,0 +1,244 @@
+.objective-odds-panel {
+  min-width: 0;
+}
+
+.objective-odds-heading {
+  align-items: center;
+  gap: 12px;
+}
+
+.objective-odds-heading h2 {
+  margin: 0;
+}
+
+.objective-view-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  padding: 3px;
+  border: 1px solid rgba(145, 161, 172, 0.2);
+  border-radius: 7px;
+  background: rgba(15, 23, 29, 0.64);
+}
+
+.objective-view-toggle button {
+  min-height: 27px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #82909a;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.objective-view-toggle button.is-selected {
+  background: rgba(149, 166, 176, 0.16);
+  color: #e0e6e9;
+}
+
+.objective-table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  scrollbar-color: #3c4850 transparent;
+}
+
+.objective-table {
+  width: 100%;
+  min-width: 580px;
+  border-collapse: separate;
+  border-spacing: 0;
+  table-layout: fixed;
+}
+
+.objective-table th,
+.objective-table td {
+  padding: 8px 5px;
+  border-bottom: 1px solid rgba(142, 157, 167, 0.11);
+  text-align: center;
+}
+
+.objective-table thead th {
+  color: #84919a;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1.25;
+}
+
+.objective-table thead th:first-child,
+.objective-table tbody th {
+  width: 108px;
+  padding-left: 0;
+  text-align: left;
+}
+
+.objective-table tbody th {
+  color: #d3dade;
+  font-size: 10px;
+  font-weight: 620;
+}
+
+.objective-table tbody th span,
+.objective-table tbody th small {
+  display: block;
+}
+
+.objective-table tbody th small {
+  margin-top: 2px;
+  color: #76838b;
+  font-size: 8px;
+  font-weight: 500;
+}
+
+.objective-table td {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.objective-cell {
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  transition: opacity 240ms ease;
+}
+
+.objective-cell strong {
+  color: #dbe1e3;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.objective-cell small {
+  color: #859199;
+  font-size: 8px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.15;
+}
+
+.objective-cell-total {
+  --objective-fill: #929fa5;
+}
+
+.objective-cell-ahead {
+  --objective-fill: #77977f;
+}
+
+.objective-cell-even {
+  --objective-fill: #778693;
+}
+
+.objective-cell-behind {
+  --objective-fill: #ae8261;
+}
+
+.objective-bar {
+  width: min(52px, 72%);
+  height: 3px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: rgba(130, 145, 153, 0.16);
+}
+
+.objective-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--objective-fill);
+}
+
+.objective-empty-cell {
+  color: #59666e;
+  font-size: 13px;
+}
+
+.objective-team-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.objective-team-column {
+  min-width: 0;
+  padding: 10px 9px 5px;
+  border: 1px solid rgba(142, 157, 167, 0.12);
+  border-radius: 8px;
+  background: rgba(12, 19, 24, 0.32);
+}
+
+.objective-team-heading {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 7px;
+  margin-bottom: 7px;
+}
+
+.objective-team-heading > span {
+  color: #7e8b94;
+  font-size: 8px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+}
+
+.objective-team-heading > strong {
+  overflow: hidden;
+  color: #d7dfe2;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.objective-team-column .objective-table {
+  min-width: 540px;
+}
+
+.objective-team-sample {
+  margin: 0 0 4px;
+  color: #77848c;
+  font-size: 8px;
+}
+
+.objective-empty-state {
+  min-height: 100px;
+  display: grid;
+  place-items: center;
+  margin: 0;
+  color: #819099;
+  font-size: 11px;
+  text-align: center;
+}
+
+.objective-meta-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 11px;
+  color: #74818a;
+  font-size: 8px;
+  line-height: 1.4;
+}
+
+.objective-era-tag {
+  color: #8d999e;
+  white-space: nowrap;
+}
+
+@media (max-width: 880px) {
+  .objective-team-split {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 520px) {
+  .objective-odds-heading {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .objective-team-column .objective-table {
+    min-width: 580px;
+  }
+}

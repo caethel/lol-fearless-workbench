@@ -40,6 +40,41 @@ export type TeamRecordCounts = {
   wins: number
 }
 
+export const objectiveKeys = [
+  'baron', 'elder_dragon', 'elemental_drake', 'rift_herald', 'void_grubs',
+] as const
+export type ObjectiveKey = (typeof objectiveKeys)[number]
+
+export type ObjectiveBucketCounts = {
+  n: number
+  wins: number
+}
+
+export type ObjectiveCounts = {
+  ahead: ObjectiveBucketCounts
+  even: ObjectiveBucketCounts
+  behind: ObjectiveBucketCounts
+  total: ObjectiveBucketCounts
+}
+
+export type ObjectiveYearSlice = {
+  league: Record<ObjectiveKey, ObjectiveCounts>
+  teams: Record<string, Partial<Record<ObjectiveKey, ObjectiveCounts>>>
+  team_games: Record<string, number>
+}
+
+export type ObjectiveData = {
+  meta: {
+    gold_band: number
+    excluded_mechanics: string[]
+    objective_definitions: Record<ObjectiveKey, string>
+    sample_unit: string
+    void_grubs_counting: string
+  }
+  all: ObjectiveYearSlice
+  y2026: ObjectiveYearSlice
+}
+
 export type TeamMatchupRecord = {
   overall: TeamRecordCounts
   sides: Record<Side, TeamRecordCounts>
@@ -89,7 +124,12 @@ export type MetaSummary = {
   }
 }
 
-export type SliceData = { champions: Champion[]; teams: Team[]; meta: MetaSummary }
+export type SliceData = {
+  champions: Champion[]
+  teams: Team[]
+  meta: MetaSummary
+  objectives: ObjectiveData | null
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -97,6 +137,64 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+function isObjectiveBucketCounts(value: unknown): value is ObjectiveBucketCounts {
+  return isRecord(value)
+    && isCount(value.n)
+    && isCount(value.wins)
+    && value.wins <= value.n
+}
+
+function isObjectiveCounts(value: unknown): value is ObjectiveCounts {
+  if (!isRecord(value)) return false
+  const buckets = ['ahead', 'even', 'behind'] as const
+  const counts = [...buckets, 'total'] as const
+  if (!counts.every((bucket) => isObjectiveBucketCounts(value[bucket]))) return false
+  const total = value.total as ObjectiveBucketCounts
+  const bucketTotals = buckets.reduce((sum, bucket) => {
+    const stats = value[bucket] as ObjectiveBucketCounts
+    return { n: sum.n + stats.n, wins: sum.wins + stats.wins }
+  }, { n: 0, wins: 0 })
+  return total.n === bucketTotals.n && total.wins === bucketTotals.wins
+}
+
+function isObjectiveYearSlice(value: unknown): value is ObjectiveYearSlice {
+  if (!isRecord(value) || !isRecord(value.league) || !isRecord(value.teams)
+    || !isRecord(value.team_games)) return false
+  const league = value.league
+  const teams = value.teams
+  if (!objectiveKeys.every((key) => isObjectiveCounts(league[key]))) return false
+  if (!Object.values(value.team_games).every(isCount)) return false
+  for (const teamValue of Object.values(teams)) {
+    if (!isRecord(teamValue)) return false
+    for (const [key, stats] of Object.entries(teamValue)) {
+      if (!objectiveKeys.includes(key as ObjectiveKey) || !isObjectiveCounts(stats)) return false
+      const leagueStats = league[key] as ObjectiveCounts
+      const teamStats = stats as ObjectiveCounts
+      for (const bucket of ['ahead', 'even', 'behind', 'total'] as const) {
+        if (teamStats[bucket].n > leagueStats[bucket].n
+          || teamStats[bucket].wins > leagueStats[bucket].wins) return false
+      }
+    }
+  }
+  return true
+}
+
+export function parseObjectiveData(value: unknown): ObjectiveData | null {
+  if (!isRecord(value) || !isRecord(value.meta)) return null
+  const meta = value.meta
+  const definitions = meta.objective_definitions
+  if (meta.gold_band !== 1_000
+    || !Array.isArray(meta.excluded_mechanics)
+    || !meta.excluded_mechanics.every((mechanic) => typeof mechanic === 'string')
+    || !isRecord(definitions)
+    || !objectiveKeys.every((key) => typeof definitions[key] === 'string')
+    || typeof meta.sample_unit !== 'string'
+    || typeof meta.void_grubs_counting !== 'string'
+    || !isObjectiveYearSlice(value.all)
+    || !isObjectiveYearSlice(value.y2026)) return null
+  return value as unknown as ObjectiveData
 }
 
 function isRate(value: unknown): value is number {
@@ -286,7 +384,8 @@ function isMetaSummary(value: unknown): value is MetaSummary {
     && (value.slice2 === undefined || isSlice2Summary(value.slice2))
 }
 
-export function parseSliceData(champions: unknown, teams: unknown, meta: unknown): SliceData {
+export function parseSliceData(champions: unknown, teams: unknown, meta: unknown,
+                               objectives?: unknown): SliceData {
   if (!Array.isArray(champions) || !champions.every(isChampion)) {
     throw new Error('champions.json does not match the expected aggregate format.')
   }
@@ -303,5 +402,5 @@ export function parseSliceData(champions: unknown, teams: unknown, meta: unknown
     throw new Error('Aggregate files contain duplicate champion keys or team IDs.')
   }
 
-  return { champions, teams, meta }
+  return { champions, teams, meta, objectives: parseObjectiveData(objectives) }
 }
