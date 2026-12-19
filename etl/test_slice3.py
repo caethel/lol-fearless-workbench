@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import math
+
+import pytest
+
+import etl.build_slice3 as slice3
+from etl.build_slice3 import (
+    HYPERPARAMETERS,
+    aggregate_slice3,
+    ally_synergy,
+    downside_score,
+    empirical_bayes_delta,
+    expected_centered_excess_delta,
+)
+
+
+ROLES = ("TOP", "JGL", "MID", "BOT", "SUP")
+
+
+def _game(index: int, year: str, winner: str, a_side: str) -> dict:
+    teams = []
+    for team_id, side, prefix in (
+        ("A", a_side, "A"),
+        ("B", "Red" if a_side == "Blue" else "Blue", "B"),
+    ):
+        picks = [
+            {"key": f"{prefix}{role}", "name": f"{prefix} {role}", "role": role, "order": 0}
+            for role in ROLES
+        ]
+        bans = [
+            {"key": f"{prefix} BP1 {n}", "name": f"{prefix} BP1 {n}", "phase": "BP1"}
+            for n in range(1, 4)
+        ] + [
+            {"key": f"{prefix} BP2 {n}", "name": f"{prefix} BP2 {n}", "phase": "BP2"}
+            for n in range(1, 3)
+        ]
+        teams.append({"team_id": team_id, "team_name": f"Team {team_id}", "side": side, "picks": picks, "bans": bans})
+
+    by_id = {team["team_id"]: team for team in teams}
+    a, b = by_id["A"], by_id["B"]
+    pick_order = [
+        (a, "TOP"), (b, "TOP"), (b, "JGL"), (a, "JGL"), (a, "MID"),
+        (b, "MID"), (b, "BOT"), (a, "BOT"), (a, "SUP"), (b, "SUP"),
+    ]
+    return {
+        "key": f"series:{index}",
+        "year": year,
+        "game_number": 1,
+        "winner_team_id": winner,
+        "teams": teams,
+        "pick_order": [
+            {"team_id": team["team_id"], "key": f"{team['team_id']}{role}", "name": f"{team['team_id']} {role}"}
+            for team, role in pick_order
+        ],
+    }
+
+
+def _corpus() -> list[dict]:
+    return [
+        _game(1, "2025", "A", "Blue"),
+        _game(2, "2025", "A", "Red"),
+        _game(3, "2026", "B", "Blue"),
+        _game(4, "2026", "B", "Red"),
+    ]
+
+
+def test_empirical_bayes_shrinks_one_game_more_than_larger_sample():
+    prior = 0.5
+    one_game_raw_delta = 1 - prior
+    one_game = empirical_bayes_delta(one_game_raw_delta, 1, HYPERPARAMETERS["m"])
+    larger_raw_delta = (50 / 75) - prior
+    larger_sample = empirical_bayes_delta(50 - 75 * prior, 75, HYPERPARAMETERS["m"])
+
+    assert abs(one_game - one_game_raw_delta) > abs(larger_sample - larger_raw_delta)
+    assert 0 < one_game < one_game_raw_delta
+    assert 0 < larger_sample < larger_raw_delta
+
+
+def test_side_adjusted_residuals_center_on_each_side_baseline():
+    corpus = _corpus()
+    result = aggregate_slice3(corpus)["all"]
+    for side in ("Blue", "Red"):
+        baseline = result["baselines"][side]
+        assert baseline["p_base"] == baseline["wins"] / baseline["games"]
+        residual_sum = sum(
+            int(game["winner_team_id"] == team["team_id"]) - baseline["p_base"]
+            for game in corpus for team in game["teams"] if team["side"] == side
+        )
+        assert math.isclose(residual_sum, 0.0, abs_tol=1e-12)
+
+
+def test_downside_is_nonnegative_and_ignores_positive_matchups():
+    score = downside_score({"bad": -0.3, "good": 0.8}, {"bad": 0.25, "good": 0.75})
+    assert math.isclose(score, math.sqrt(0.25 * 0.3**2))
+    assert downside_score({"good": 0.8}, {"good": 1.0}) == 0.0
+    assert score >= 0
+
+
+def test_expected_centering_removes_flat_matchup_penalty_for_weak_champion():
+    champion_delta, opponent_delta = -0.05, 0.02
+    expected_delta = champion_delta - opponent_delta
+    games = 8
+    raw_pair_delta = expected_delta
+    excess_delta = expected_centered_excess_delta(
+        raw_pair_delta * games, games, expected_delta, HYPERPARAMETERS["m_pair"],
+    )
+
+    assert math.isclose(excess_delta, 0.0, abs_tol=1e-15)
+    assert math.isclose(downside_score({"opponent": excess_delta}, {"opponent": 1.0}), 0.0, abs_tol=1e-15)
+
+
+def test_positive_expected_centered_surprise_contributes_no_downside():
+    excess_delta = expected_centered_excess_delta(0.2 * 4, 4, 0.1, HYPERPARAMETERS["m_pair"])
+
+    assert excess_delta > 0
+    assert downside_score({"opponent": excess_delta}, {"opponent": 1.0}) == 0.0
+
+
+def test_ally_synergy_is_zero_when_residual_is_only_individual_strength():
+    delta_a, delta_b, games = 0.12, -0.03, 7
+    raw_duo_residual = games * (delta_a + delta_b)
+    assert ally_synergy(raw_duo_residual, games, delta_a, delta_b, HYPERPARAMETERS["m_syn"]) == 0.0
+
+
+def test_bp1_and_bp2_counts_are_bounded_and_made_matches_opponent_faced():
+    all_slice = aggregate_slice3(_corpus())["all"]
+    teams = all_slice["teams"]
+    for team in teams.values():
+        for key in ("bp1_made", "bp1_faced"):
+            assert sum(row["n"] for row in team["bans"][key]["champions"]) <= 3 * team["games"]
+            assert team["bans"][key]["games"] == team["games"]
+        for key in ("bp2_made", "bp2_faced"):
+            assert sum(row["n"] for row in team["bans"][key]["champions"]) <= 2 * team["games"]
+            assert team["bans"][key]["games"] == team["games"]
+
+    made = {row["champion_key"]: row["n"] for row in teams["A"]["bans"]["bp1_made"]["champions"]}
+    faced = {row["champion_key"]: row["n"] for row in teams["B"]["bans"]["bp1_faced"]["champions"]}
+    assert made == faced
+
+
+def test_duo_game_sums_and_response_denominators_hold_for_both_slices():
+    result = aggregate_slice3(_corpus())
+    assert "observed pairs only (n_pair >= 1), no extra floor" in result["meta"]["downside_method"]
+    for year_slice in (result["all"], result["y2026"]):
+        for champion in year_slice["blindability"]:
+            assert len(champion["top_matchups"]) <= 3
+            for matchup in champion["top_matchups"]:
+                assert {"raw_pair_delta", "e_delta", "excess_delta"} <= matchup.keys()
+                assert matchup["delta"] == matchup["excess_delta"]
+        for team in year_slice["teams"].values():
+            for category in ("JGL+MID", "BOT+SUP"):
+                duos = team["duos"][category]
+                assert sum(duo["games"] for duo in duos) <= team["games"]
+                assert all(duo["games"] <= team["games"] for duo in duos)
+                assert all(duo["wins"] <= duo["games"] for duo in duos)
+        assert all(reply["n"] <= reply["N"] for pattern in year_slice["response_patterns"]
+                   for reply in pattern["replies"])
+
+    assert result["all"]["games"] == 4
+    assert result["y2026"]["games"] == 2
+    assert next(pattern for pattern in result["all"]["response_patterns"]
+                if pattern["champion_key"] == "ATOP" and pattern["rotation"] == "P1")["N"] == 4
+    assert next(pattern for pattern in result["y2026"]["response_patterns"]
+                if pattern["champion_key"] == "ATOP" and pattern["rotation"] == "P1")["N"] == 2
+
+
+def test_response_rotations_follow_opposing_picks_for_both_first_pick_sides():
+    result = aggregate_slice3(_corpus())
+    expected_replies = {
+        ("ATOP", "P1"): {"BTOP", "BJGL"},
+        ("BTOP", "P2-P3"): {"AJGL", "AMID"},
+        ("BJGL", "P2-P3"): {"AJGL", "AMID"},
+        ("AJGL", "P4-P5"): {"BMID"},
+        ("AMID", "P4-P5"): {"BMID"},
+        ("BBOT", "P7"): {"ABOT", "ASUP"},
+        ("ABOT", "P8-P9"): {"BSUP"},
+        ("ASUP", "P8-P9"): {"BSUP"},
+    }
+    for slice_name, games in (("all", 4), ("y2026", 2)):
+        patterns = result[slice_name]["response_patterns"]
+        assert {pattern["rotation"] for pattern in patterns} == {"P1", "P2-P3", "P4-P5", "P7", "P8-P9"}
+        assert len(patterns) == len(expected_replies)
+        for pattern in patterns:
+            key = pattern["champion_key"], pattern["rotation"]
+            assert {reply["champion_key"] for reply in pattern["replies"]} == expected_replies[key]
+            assert pattern["N"] == games
+            assert all(reply["n"] == reply["N"] == games for reply in pattern["replies"])
+
+
+def test_default_build_requires_cache_and_never_scans_feeds(monkeypatch):
+    def forbidden(*_args, **_kwargs):
+        raise AssertionError("cache-only build must not access the source feeds")
+
+    monkeypatch.setattr(slice3, "_scan_feeds", forbidden)
+    monkeypatch.setattr(slice3, "_load_completed_games", forbidden)
+    monkeypatch.setattr(slice3, "_load_draft_cache", lambda fingerprint: _corpus())
+    assert slice3.build_slice3(write=False)["all"]["games"] == 4
+    monkeypatch.setattr(slice3, "_load_draft_cache", lambda fingerprint: None)
+    with pytest.raises(ValueError, match="draft cache unavailable"):
+        slice3.build_slice3(write=False)

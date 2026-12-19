@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import InfoTip from './InfoTip'
 import type {
   ObjectiveCounts,
   ObjectiveData,
@@ -124,7 +125,17 @@ export default function ObjectiveOdds({ data, yearSlice, blueTeam, redTeam }: {
   return (
     <section className="panel odds-panel objective-odds-panel" aria-labelledby="objective-odds-title">
       <header className="panel-heading objective-odds-heading">
-        <div><h2 id="objective-odds-title">Objective Odds</h2></div>
+        <div className="infotip-heading">
+          <h2 id="objective-odds-title">Objective Odds</h2>
+          <InfoTip
+            metric="Objective Odds"
+            lines={[
+              'Each cell is wins divided by objective takes for the team that secured the objective; the year filter and scope toggle change the sample.',
+              'Team gold lead is measured at the exact kill: Ahead is above +1,000g, Even is from −1,000g through +1,000g, and Behind is below −1,000g.',
+              'Void Grubs count each individual grub kill. Atakhan, Blood Roses, and Feats of Strength were removed in Patch 26.1 and are excluded.',
+            ]}
+          />
+        </div>
         <div className="objective-view-toggle" role="group" aria-label="Objective odds scope">
           {(['league', 'teams'] as const).map((option) => (
             <button

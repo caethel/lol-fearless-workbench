@@ -7,6 +7,8 @@ import {
   type ObjectiveData,
   type Role,
   type RoleSplitStats,
+  type Slice3Data,
+  type Slice3YearSlice,
   type SliceData,
   type Team,
   type YearSlice,
@@ -273,6 +275,126 @@ const objectives: ObjectiveData = {
   y2026: makeObjectiveSlice('y2026'),
 }
 
+function makeSlice3YearSlice(year: YearSlice): Slice3YearSlice {
+  const baselineGames = year === 'all' ? 200 : 80
+  const blueWinsForBaseline = year === 'all' ? 108 : 44
+  const redWinsForBaseline = baselineGames - blueWinsForBaseline
+  const teamData = Object.fromEntries(teams.map((team, teamIndex) => {
+    const teamGames = year === 'all' ? team.gamesPlayed : team.gamesPlayedByYear['2026']
+    const makeBanBucket = (limit: number, offset: number) => ({
+      games: teamGames,
+      champions: [0, 1, 2].map((itemIndex) => {
+        const champion = champions[(teamIndex * 3 + itemIndex + offset) % champions.length]
+        return { champion_key: champion.key, champion_name: champion.name, n: Math.min(teamGames, limit + itemIndex) }
+      }),
+    })
+    const duoGames = Math.min(teamGames, year === 'all' ? 12 + teamIndex : 4 + teamIndex % 4)
+    const duoWins = Math.round(duoGames * (0.46 + (teamIndex % 4) * 0.02))
+    const makeDuo = (offset: number) => {
+      const championA = champions[(teamIndex * 3 + offset) % champions.length]
+      const championB = champions[(teamIndex * 3 + offset + 1) % champions.length]
+      const blueGames = Math.ceil(duoGames / 2)
+      return {
+        champion_a: { champion_key: championA.key, champion_name: championA.name },
+        champion_b: { champion_key: championB.key, champion_name: championB.name },
+        games: duoGames,
+        wins: duoWins,
+        blue_games: blueGames,
+        red_games: duoGames - blueGames,
+        baseline_rate: 0.5,
+        delta_a: (teamIndex - 4) * 0.004,
+        delta_b: (offset - 1) * 0.006,
+        synergy: (teamIndex % 5 - 2) * 0.003,
+      }
+    }
+    return [team.id, {
+      id: team.id,
+      name: team.name,
+      games: teamGames,
+      bans: {
+        bp1_made: makeBanBucket(Math.min(3, Math.floor(teamGames / 3)), 0),
+        bp1_faced: makeBanBucket(Math.min(3, Math.floor(teamGames / 3)), 1),
+        bp2_made: makeBanBucket(Math.min(2, Math.floor(teamGames / 4)), 2),
+        bp2_faced: makeBanBucket(Math.min(2, Math.floor(teamGames / 4)), 3),
+      },
+      duos: { 'JGL+MID': [makeDuo(0)], 'BOT+SUP': [makeDuo(2)] },
+    }]
+  })) as Slice3YearSlice['teams']
+  const blindability = champions.map((champion, index) => {
+    const role = champion.allowedRoles[0] as Role
+    const stats = champion.roleSplits?.[year]?.[role]
+    const games = stats?.games ?? 0
+    const wins = stats?.wins ?? 0
+    const nextChampion = champions[(index + 1) % champions.length]
+    const deltaEb = (index % 7 - 3) * 0.006
+    const matchupGames = Math.min(games, 3)
+    const expectedDelta = deltaEb - ((index + 1) % 7 - 3) * 0.006
+    const excessDelta = matchupGames ? -0.018 : 0
+    const rawPairDelta = expectedDelta + (matchupGames ? excessDelta * (matchupGames + 10) / matchupGames : 0)
+    return {
+      champion_key: champion.key,
+      champion_name: champion.name,
+      role,
+      games,
+      wins,
+      blue_games: stats?.blue_games ?? 0,
+      red_games: stats?.red_games ?? 0,
+      delta_eb: deltaEb,
+      downside: (index % 4) * 0.004,
+      blind: deltaEb - (index % 4) * 0.004,
+      top_matchups: [{
+        opp: nextChampion.name,
+        champion_key: nextChampion.key,
+        champion_name: nextChampion.name,
+        games: matchupGames,
+        wins: Math.min(wins, 1),
+        raw_pair_delta: rawPairDelta,
+        e_delta: expectedDelta,
+        excess_delta: excessDelta,
+        delta: excessDelta,
+      }],
+    }
+  })
+  const responseN = year === 'all' ? 24 : 10
+  const responsePatterns = champions.map((champion, index) => {
+    const reply = champions[(index + 1) % champions.length]
+    return {
+      champion_key: champion.key,
+      champion_name: champion.name,
+      rotation: ['P1', 'P2-P3', 'P4-P5', 'P7', 'P8-P9'][index % 5],
+      N: responseN,
+      replies: [{
+        champion_key: reply.key,
+        champion_name: reply.name,
+        n: Math.min(responseN, Math.max(1, Math.floor(responseN * (0.25 + (index % 3) * 0.1)))),
+        N: responseN,
+      }],
+    }
+  })
+  return {
+    games: baselineGames,
+    incomplete_ban_games: 0,
+    team_games: baselineGames * 2,
+    league_baseline: 0.5,
+    baselines: {
+      Blue: { games: baselineGames, wins: blueWinsForBaseline, p_base: blueWinsForBaseline / baselineGames },
+      Red: { games: baselineGames, wins: redWinsForBaseline, p_base: redWinsForBaseline / baselineGames },
+    },
+    blindability,
+    teams: teamData,
+    response_patterns: responsePatterns,
+  }
+}
+
+const slice3: Slice3Data = {
+  meta: {
+    hyperparameters: { m: 20, m_pair: 10, m_syn: 10, beta: 1 },
+    downside_method: 'Expected-centered excess; observed pairs only (n_pair >= 1), no extra floor; excess_delta = n_pair / (n_pair + m_pair) * (raw_pair_delta - e_delta); Downside = sqrt(sum(q(e) * min(0, excess_delta)^2)).',
+  },
+  all: makeSlice3YearSlice('all'),
+  y2026: makeSlice3YearSlice('y2026'),
+}
+
 const games = 200
 const blueWins = 108
 const redWins = games - blueWins
@@ -294,4 +416,4 @@ export const demoData: SliceData = parseSliceData(champions, teams, {
     priorDisagreementRate: 75 / (games * 10),
     deltaConfidence: { min: 0.05, p25: 0.7, p50: 1.4, p75: 2.1, p90: 3.2, p95: 4.1, max: 6.7 },
   },
-}, objectives)
+}, objectives, slice3)

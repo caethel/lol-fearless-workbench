@@ -1,0 +1,83 @@
+.infotip-heading,
+.slice3-info-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.infotip-heading h2 {
+  margin-bottom: 0;
+}
+
+.infotip-trigger {
+  display: inline-grid;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  place-items: center;
+  padding: 0;
+  border: 1px solid rgba(147, 168, 180, 0.38);
+  border-radius: 50%;
+  background: rgba(22, 32, 40, 0.78);
+  color: #9eafb8;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: help;
+  transition: color 140ms ease, border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.infotip-trigger:hover,
+.infotip-trigger:focus-visible,
+.infotip-trigger[aria-expanded='true'] {
+  border-color: rgba(94, 210, 221, 0.76);
+  outline: none;
+  background: rgba(31, 73, 81, 0.84);
+  color: #d7fbfc;
+  box-shadow: 0 0 0 2px rgba(94, 210, 221, 0.12);
+}
+
+.infotip-popover {
+  position: fixed;
+  z-index: 10000;
+  width: min(320px, calc(100vw - 24px));
+  max-width: 340px;
+  max-height: calc(100vh - 24px);
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  padding: 12px 14px;
+  border: 1px solid rgba(148, 168, 179, 0.25);
+  border-radius: 10px;
+  background: #172129;
+  color: #d4dfe3;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.22);
+  font-size: 12px;
+  line-height: 1.45;
+  pointer-events: auto;
+}
+
+.infotip-popover > strong {
+  display: block;
+  margin-bottom: 6px;
+  color: #f0f5f6;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.infotip-popover ul {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding-left: 16px;
+}
+
+.infotip-popover li::marker {
+  color: #69c5ce;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .infotip-trigger {
+    transition: none;
+  }
+}

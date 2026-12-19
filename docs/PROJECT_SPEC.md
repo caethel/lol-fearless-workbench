@@ -187,6 +187,9 @@ All win-rate modeling utilizes side-adjusted residuals to prevent raw side imbal
 
 \$\$\\text{Blind}(c, r) \= \\Delta\_{\\text{EB}}(c, r) \- \\beta \\cdot \\text{Downside}(c, r)\$\$
 
+* Implementation centers each pair on expected champion strength: `e_delta = delta_eb(c, r) - delta_eb(e, r)` and `excess_delta = n_pair / (n_pair + m_pair) * (raw_pair_delta - e_delta)`. Only negative excess contributes to `Downside`; observed pairs use `n_pair >= 1` with no additional game floor.
+* The workbench intentionally uses expected-delta-centered pair excess, Empirical Bayes shrinkage, and one-sided downside rather than a SoloQ variance-based Method of Moments. With 1,697 pro games rather than hundreds of thousands of SoloQ games, this separates winrate from matchup risk instead of measuring pure spread.
+
 ## **Slice 4 — Fearless Strategy Core (Save / Burn / Ban & Pick Order)**
 
 * Current-game selection value (expressed in percentage points):

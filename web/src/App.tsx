@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode } from 'react'
 import './App.css'
 import './slice2.css'
+import './slice3.css'
 import ChampionPortrait from './components/ChampionPortrait'
+import InfoTip from './components/InfoTip'
 import ObjectiveOdds from './components/ObjectiveOdds'
+import Slice3Analytics, { type Slice3PickChoice } from './components/Slice3Analytics'
 import './objectives.css'
 import { demoData } from './demoData'
 import {
@@ -12,6 +15,7 @@ import {
   type Role,
   type Side,
   type SliceData,
+  type Slice3Team,
   type Team,
   type YearSlice,
 } from './lib/sliceData'
@@ -50,15 +54,6 @@ type DataSource = 'loading' | 'local' | 'demo' | 'bundle'
 
 const emptyChampions: Champion[] = []
 
-const analyticsTabs = ['Threats & Bans', 'Blindability', 'Replacements'] as const
-type AnalyticsTab = (typeof analyticsTabs)[number]
-
-const analyticsDescriptions: Record<AnalyticsTab, string> = {
-  'Threats & Bans': 'Threat and ban analysis will appear here.',
-  Blindability: 'Blind pick analysis will appear here.',
-  Replacements: 'Replacement options will appear here.',
-}
-
 function Placeholder({ children }: { children: string }) {
   return <div className="placeholder">{children}</div>
 }
@@ -68,6 +63,7 @@ function Panel({
   eyebrow,
   className = '',
   headerAction,
+  infoTip,
   hideMark = false,
   children,
 }: {
@@ -75,6 +71,7 @@ function Panel({
   eyebrow?: string
   className?: string
   headerAction?: ReactNode
+  infoTip?: { metric: string; lines: string[] }
   hideMark?: boolean
   children: ReactNode
 }) {
@@ -83,7 +80,10 @@ function Panel({
       <header className="panel-heading">
         <div>
           {eyebrow && <span className="eyebrow">{eyebrow}</span>}
-          <h2>{title}</h2>
+          <div className={infoTip ? 'infotip-heading' : undefined}>
+            <h2>{title}</h2>
+            {infoTip && <InfoTip metric={infoTip.metric} lines={infoTip.lines} />}
+          </div>
         </div>
         {headerAction}
         {!hideMark && <span className="panel-mark" aria-hidden="true" />}
@@ -179,13 +179,23 @@ function matrixForBucket(team: Team | undefined, yearSlice: YearSlice, bucket: G
 
 const ordinalLabels = ['1st', '2nd', '3rd', '4th', '5th']
 
+function responseRotationForPick(position: number) {
+  if (position === 1) return 'P1'
+  if (position <= 3) return 'P2-P3'
+  if (position <= 5) return 'P4-P5'
+  if (position === 6) return 'P6'
+  if (position === 7) return 'P7'
+  if (position <= 9) return 'P8-P9'
+  return 'P10'
+}
+
 function App() {
   const [activeView, setActiveView] = useState<View>('Setup & Scouting')
   const [format, setFormat] = useState<SeriesFormat>(3)
   const [activeGame, setActiveGame] = useState(1)
   const [firstPickingSide, setFirstPickingSide] = useState<Side>('Blue')
-  const [activeAnalyticsTab, setActiveAnalyticsTab] = useState<AnalyticsTab>('Threats & Bans')
-  const [analyticsExpanded, setAnalyticsExpanded] = useState(false)
+  const [banPerspective, setBanPerspective] = useState<'made' | 'faced'>('made')
+  const [duoCategory, setDuoCategory] = useState<'JGL+MID' | 'BOT+SUP'>('JGL+MID')
   const [activeRole, setActiveRole] = useState<RoleFilter>('ALL')
   const [yearSlice, setYearSlice] = useState<YearSlice>('all')
   const [gameNumberBucket, setGameNumberBucket] = useState<GameNumberBucket>('all_games')
@@ -224,7 +234,16 @@ function App() {
             objectives = undefined
           }
         }
-        const localData = parseSliceData(champions, teams, meta, objectives)
+        const slice3Response = await fetch('/data/slice3.json').catch(() => null)
+        let slice3: unknown
+        if (slice3Response?.ok) {
+          try {
+            slice3 = await slice3Response.json()
+          } catch {
+            slice3 = undefined
+          }
+        }
+        const localData = parseSliceData(champions, teams, meta, objectives, slice3)
         if (!cancelled && !importedBundleRef.current) {
           setData(localData)
           setDataSource('local')
@@ -249,7 +268,7 @@ function App() {
 
     try {
       const requiredNames = ['champions.json', 'teams.json', 'meta_summary.json'] as const
-      const optionalNames = ['objectives.json'] as const
+      const optionalNames = ['objectives.json', 'slice3.json'] as const
       const bundleNames: readonly string[] = [...requiredNames, ...optionalNames]
       const selectedFiles = new Map<string, File>()
       files.forEach((file) => {
@@ -279,7 +298,16 @@ function App() {
           objectives = undefined
         }
       }
-      const bundleData = parseSliceData(champions, teams, meta, objectives)
+      let slice3: unknown
+      const slice3File = selectedFiles.get('slice3.json')
+      if (slice3File) {
+        try {
+          slice3 = JSON.parse(await slice3File.text()) as unknown
+        } catch {
+          slice3 = undefined
+        }
+      }
+      const bundleData = parseSliceData(champions, teams, meta, objectives, slice3)
       const hasSeriesProgress = Object.values(drafts).some((actions) => actions.length > 0)
         || Object.keys(gameWinners).length > 0
       if (hasSeriesProgress && !window.confirm('Loading this data bundle will clear the current draft and series score. Continue?')) {
@@ -352,6 +380,30 @@ function App() {
   }))
   const flexLockedChampions = lockedChampionDetails.filter((locked) => locked.role === 'TBD')
   const usedChampionKeys = new Set(currentDraft.map((action) => action.championKey))
+  const currentPickChoices: Slice3PickChoice[] = [
+    ...pickDisplaySlots.flatMap((slot, index) => {
+      const action = currentDraft[slot.index]
+      return action ? [{
+        championKey: action.championKey,
+        championName: action.championName,
+        side: action.side,
+        rotation: responseRotationForPick(index + 1),
+        label: `G${activeGame} P${index + 1}`,
+      }] : []
+    }),
+    ...lockedChampionDetails.flatMap(({ key, game, champion }) => {
+      const previousPicks = (drafts[game] ?? []).filter((action) => action.action === 'pick')
+      const action = previousPicks.find((candidate) => candidate.championKey === key)
+      const position = previousPicks.findIndex((candidate) => candidate.championKey === key) + 1
+      return action ? [{
+        championKey: key,
+        championName: champion?.name ?? action.championName,
+        side: action.side,
+        rotation: responseRotationForPick(position),
+        label: `G${game} P${position}`,
+      }] : []
+    }),
+  ]
   const filteredChampions = useMemo(() => champions
     .filter((champion) => activeRole === 'ALL'
       || (champion.roleSplits
@@ -482,7 +534,7 @@ function App() {
               ? 'SYNTHETIC DEMO DATA'
               : dataSource === 'bundle'
                 ? 'CLIENT-LOCAL BUNDLE'
-                : meta?.slice2 ? 'SLICE 2 DATA READY' : 'SLICE 1 DATA READY'}
+                : data?.slice3 ? 'SLICE 3 DATA READY' : meta?.slice2 ? 'SLICE 2 DATA READY' : 'SLICE 1 DATA READY'}
         </div>
       </header>
 
@@ -532,7 +584,7 @@ function App() {
                     type="file"
                     accept=".json,application/json"
                     multiple
-                    aria-label="Choose champions.json, teams.json, meta_summary.json, and optional objectives.json"
+                    aria-label="Choose champions.json, teams.json, meta_summary.json, and optional objectives.json and slice3.json"
                     onChange={loadDataBundle}
                   />
                   <button className="load-data-bundle-button" type="button" onClick={() => fileInputRef.current?.click()}>
@@ -631,7 +683,18 @@ function App() {
               </div>
 
               <div className="setup-readonly-row">
-                <Panel title="Matchup Record" className="matchup-record-panel" hideMark>
+                <Panel
+                  title="Matchup Record"
+                  className="matchup-record-panel"
+                  infoTip={{
+                    metric: 'Matchup Record',
+                    lines: [
+                      'Overall, Blue, and Red win rates are wins divided by games for the active year filter.',
+                      'The league reference uses each side’s win rate across all available 2025–26 seasons, regardless of the year filter, so you can compare a team’s side results with the league rate.',
+                    ],
+                  }}
+                  hideMark
+                >
                   <div className="league-baseline" aria-label="League average win rates">
                     <div className="league-baseline-heading">
                       <strong>League average</strong>
@@ -691,6 +754,14 @@ function App() {
                 <Panel
                   title="Pick Order Habits"
                   className="pick-order-habits slice2-pick-order-panel"
+                  infoTip={{
+                    metric: 'Pick Order Habits',
+                    lines: [
+                      'For each role and side, Early is picks 1–3 and Late is picks 4–5, each divided by that team’s games on that side; the two shares total 100%.',
+                      'G1–G2 covers the first two games and G3+ covers deeper Fearless games. A late-pick change badge appears only when both buckets have at least 5 games and differ by at least 10 percentage points.',
+                      'The thin-sample marker appears in G3+ when either bucket has fewer than 5 games.',
+                    ],
+                  }}
                   hideMark
                   headerAction={(
                     <div className="game-number-toggle" role="group" aria-label="Fearless game-number filter">
@@ -811,6 +882,167 @@ function App() {
                   blueTeam={teamAId ? { id: teamAId, name: teamNameForSide('Blue') } : null}
                   redTeam={teamBId ? { id: teamBId, name: teamNameForSide('Red') } : null}
                 />
+              </div>
+
+              <div className="setup-slice3-row">
+                <Panel
+                  title="Ban Tendencies"
+                  className="slice3-ban-panel"
+                  infoTip={{
+                    metric: 'Ban Tendencies · BP1 / BP2',
+                    lines: [
+                      'Bans are credited by team identity, not Blue or Red side, so First Selection swaps do not change who gets credit.',
+                      'BP1 is the first 3 bans before picks; BP2 is the last 2 bans during the draft. Made means this team banned the champion; Faced means opponents banned it against them.',
+                      'Each fraction is times banned divided by that team’s games in the selected year filter.',
+                    ],
+                  }}
+                  headerAction={(
+                    <div className="slice3-toggle" role="group" aria-label="Ban tendency perspective">
+                      {(['made', 'faced'] as const).map((perspective) => (
+                        <button
+                          className={banPerspective === perspective ? 'is-selected' : ''}
+                          type="button"
+                          key={perspective}
+                          aria-pressed={banPerspective === perspective}
+                          onClick={() => setBanPerspective(perspective)}
+                        >
+                          {perspective === 'made' ? 'Made' : 'Faced'}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                >
+                  <div className="slice3-team-columns">
+                    {([
+                      { side: 'Blue' as const, team: teamA },
+                      { side: 'Red' as const, team: teamB },
+                    ]).map(({ side, team }) => {
+                      const teamStats = team ? data?.slice3?.[yearSlice].teams[team.id] : undefined
+                      return (
+                        <section className={`slice3-team-column team-${side.toLowerCase()}`} key={side}>
+                          <header className="slice3-team-heading">
+                            <span>{side.toUpperCase()}</span>
+                            <strong>{team?.name ?? 'Select a team'}</strong>
+                            <small>{teamStats ? `${teamStats.games} team games` : '—'}</small>
+                          </header>
+                          {!team ? (
+                            <p className="slice3-empty">Choose a {side.toLowerCase()} team.</p>
+                          ) : !data?.slice3 ? (
+                            <p className="slice3-empty">Ban data unavailable in this bundle.</p>
+                          ) : !teamStats || teamStats.games === 0 ? (
+                            <p className="slice3-empty">No games in {yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'}.</p>
+                          ) : (
+                            <div className="slice3-ban-phases">
+                              {([
+                                { key: 'bp1' as const, label: 'Phase 1 · Bans 1–3' },
+                                { key: 'bp2' as const, label: 'Phase 2 · Bans 4–5' },
+                              ]).map((phase) => {
+                                const bucketKey = `${phase.key}_${banPerspective}` as keyof Slice3Team['bans']
+                                const bucket = teamStats.bans[bucketKey]
+                                return (
+                                  <div className="slice3-ban-phase" key={phase.key}>
+                                    <h3>{phase.label}</h3>
+                                    {bucket.champions.length ? (
+                                      <ol>
+                                        {bucket.champions.slice(0, 6).map((ban) => (
+                                          <li key={ban.champion_key} style={{ opacity: Math.min(1, ban.n / 8) }}>
+                                            <ChampionPortrait name={ban.champion_name} championKey={ban.champion_key} className="slice3-ban-portrait" />
+                                            <strong>{ban.champion_name}</strong>
+                                            <span>{ban.n}/{bucket.games}</span>
+                                            <small>{bucket.games ? `${((ban.n / bucket.games) * 100).toFixed(0)}%` : '—'}</small>
+                                          </li>
+                                        ))}
+                                      </ol>
+                                    ) : <p className="slice3-empty">No {phase.key.toUpperCase()} ban records.</p>}
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </section>
+                      )
+                    })}
+                  </div>
+                </Panel>
+
+                <Panel
+                  title="Core Duos"
+                  className="slice3-duo-panel"
+                  infoTip={{
+                    metric: 'Core Duos · JGL+MID / BOT+SUP',
+                    lines: [
+                      'Each row shows the pair’s games and win rate together in the selected year filter, beside the league baseline.',
+                      'Synergy checks whether the pair did better or worse than the two champions’ usual individual edges added together.',
+                      `Low-game synergy is pulled toward 0% using ${data?.slice3?.meta.hyperparameters.m_syn ?? 10} shrinkage games.`,
+                    ],
+                  }}
+                  headerAction={(
+                    <div className="slice3-toggle" role="group" aria-label="Core duo role pair">
+                      {(['JGL+MID', 'BOT+SUP'] as const).map((category) => (
+                        <button
+                          className={duoCategory === category ? 'is-selected' : ''}
+                          type="button"
+                          key={category}
+                          aria-pressed={duoCategory === category}
+                          onClick={() => setDuoCategory(category)}
+                        >
+                          {category}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                >
+                  <div className="slice3-team-columns">
+                    {([
+                      { side: 'Blue' as const, team: teamA },
+                      { side: 'Red' as const, team: teamB },
+                    ]).map(({ side, team }) => {
+                      const teamStats = team ? data?.slice3?.[yearSlice].teams[team.id] : undefined
+                      const duos = teamStats?.duos[duoCategory] ?? []
+                      return (
+                        <section className={`slice3-team-column team-${side.toLowerCase()}`} key={side}>
+                          <header className="slice3-team-heading">
+                            <span>{side.toUpperCase()}</span>
+                            <strong>{team?.name ?? 'Select a team'}</strong>
+                            <small>{duoCategory}</small>
+                          </header>
+                          {!team ? (
+                            <p className="slice3-empty">Choose a {side.toLowerCase()} team.</p>
+                          ) : !data?.slice3 ? (
+                            <p className="slice3-empty">Duo data unavailable in this bundle.</p>
+                          ) : !teamStats || teamStats.games === 0 ? (
+                            <p className="slice3-empty">No games in {yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'}.</p>
+                          ) : duos.length === 0 ? (
+                            <p className="slice3-empty">No duo records for this role pair.</p>
+                          ) : (
+                            <ol className="slice3-duo-list">
+                              {duos.slice(0, 5).map((duo) => (
+                                <li key={`${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}>
+                                  <div className="slice3-duo-pair">
+                                    <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key} className="slice3-duo-portrait" />
+                                    <span className="slice3-duo-plus">+</span>
+                                    <ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key} className="slice3-duo-portrait" />
+                                    <div className="slice3-duo-names">
+                                      <strong>{duo.champion_a.champion_name} + {duo.champion_b.champion_name}</strong>
+                                      <span>{duo.games} games · {duo.wins}–{duo.games - duo.wins} · {((duo.wins / duo.games) * 100).toFixed(1)}%</span>
+                                      <small>League baseline {((duo.baseline_rate) * 100).toFixed(1)}%</small>
+                                    </div>
+                                  </div>
+                                  <details className="slice3-synergy-details">
+                                    <summary>Show synergy math</summary>
+                                    <p>Δ_A {duo.delta_a >= 0 ? '+' : ''}{(duo.delta_a * 100).toFixed(2)} pp · Δ_B {duo.delta_b >= 0 ? '+' : ''}{(duo.delta_b * 100).toFixed(2)} pp</p>
+                                    <p>S(A, B) {duo.synergy >= 0 ? '+' : ''}{(duo.synergy * 100).toFixed(2)} pp · m_syn={data?.slice3?.meta.hyperparameters.m_syn ?? '—'}</p>
+                                    <small>S = [Σ(duo residual − Δ_A − Δ_B)] / (n + m_syn).</small>
+                                  </details>
+                                </li>
+                              ))}
+                            </ol>
+                          )}
+                        </section>
+                      )
+                    })}
+                  </div>
+                </Panel>
               </div>
             </div>
           </section>
@@ -1026,47 +1258,22 @@ function App() {
                   </div>
                 </Panel>
 
-                <Panel
-                  title="Draft Analytics"
-                  className={`analytics-panel ${analyticsExpanded ? 'is-expanded' : ''}`}
-                  headerAction={(
-                    <button
-                      className="analytics-toggle"
-                      type="button"
-                      aria-expanded={analyticsExpanded}
-                      aria-controls="analytics-content"
-                      aria-label={`${analyticsExpanded ? 'Collapse' : 'Expand'} Draft Analytics`}
-                      onClick={() => setAnalyticsExpanded((expanded) => !expanded)}
-                    >
-                      {analyticsExpanded ? 'Collapse' : 'Expand'}
-                    </button>
-                  )}
-                >
-                  <div className="analytics-tabs" role="tablist" aria-label="Draft analytics">
-                    {analyticsTabs.map((tab) => (
-                      <button
-                        className={`analytics-tab ${activeAnalyticsTab === tab ? 'is-active' : ''}`}
-                        key={tab}
-                        id={`analytics-tab-${analyticsTabs.indexOf(tab)}`}
-                        type="button"
-                        role="tab"
-                        aria-selected={activeAnalyticsTab === tab}
-                        aria-controls="analytics-content"
-                        onClick={() => setActiveAnalyticsTab(tab)}
-                      >
-                        {tab}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="analytics-content" id="analytics-content" role="tabpanel" aria-labelledby={`analytics-tab-${analyticsTabs.indexOf(activeAnalyticsTab)}`}>
-                    <Placeholder>{analyticsDescriptions[activeAnalyticsTab]}</Placeholder>
-                  </div>
+                <Panel title="Draft Analytics" className="analytics-panel is-expanded">
+                  <Slice3Analytics
+                    data={data?.slice3 ?? null}
+                    yearSlice={yearSlice}
+                    currentPicks={currentPickChoices}
+                    lockedChampions={Object.fromEntries(lockedChampionGames)}
+                    bannedChampionKeys={new Set(currentDraft
+                      .filter((action) => action.action === 'ban')
+                      .map((action) => action.championKey))}
+                  />
                 </Panel>
 
                 <details className="scaling-panel cockpit-scaling-panel">
                   <summary>
                     <span className="scaling-title"><span className="disclosure-mark">+</span> Scaling Power Curve</span>
-                    <span className="eyebrow">SLICE 2 PLACEHOLDER</span>
+                    <span className="eyebrow">SLICE 6 PLACEHOLDER</span>
                   </summary>
                   <Placeholder>Scaling power curve</Placeholder>
                 </details>

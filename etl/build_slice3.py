@@ -1,0 +1,572 @@
+"""Build local, auditable Slice 3 scouting aggregates from GRID data."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import pickle
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+try:
+    from .build_slice1 import DATA_DIR, OUTPUT_DIR, normalize_name, read_csv
+    from .build_slice2 import (
+        CACHE_DIR,
+        ROLES,
+        _infer_team_games,
+        _load_completed_games,
+        _load_rosters,
+        _scan_feeds,
+        load_roles,
+    )
+except ImportError:
+    from build_slice1 import DATA_DIR, OUTPUT_DIR, normalize_name, read_csv
+    from build_slice2 import (
+        CACHE_DIR,
+        ROLES,
+        _infer_team_games,
+        _load_completed_games,
+        _load_rosters,
+        _scan_feeds,
+        load_roles,
+    )
+
+try:
+    import orjson
+except ImportError:
+    orjson = None
+
+
+HYPERPARAMETERS = {"m": 20.0, "m_pair": 10.0, "m_syn": 10.0, "beta": 1.0}
+DOWNSIDE_METHOD = (
+    "Expected-centered excess; observed pairs only (n_pair >= 1), no extra floor; "
+    "excess_delta = n_pair / (n_pair + m_pair) * (raw_pair_delta - e_delta); "
+    "Downside = sqrt(sum(q(e) * min(0, excess_delta)^2))."
+)
+DUO_ROLES = {"JGL+MID": ("JGL", "MID"), "BOT+SUP": ("BOT", "SUP")}
+ROTATIONS = (
+    ("P1", (0,), (1, 2)),
+    ("P2-P3", (1, 2), (3, 4)),
+    ("P4-P5", (3, 4), (5,)),
+    ("P7", (6,), (7, 8)),
+    ("P8-P9", (7, 8), (9,)),
+)
+CACHE_PATH = CACHE_DIR / "slice3_drafts.pkl"
+
+
+def empirical_bayes_delta(residual_sum: float, games: int, m: float) -> float:
+    """Shrink a side-adjusted residual mean toward the zero-residual prior."""
+    if games < 0 or m < 0:
+        raise ValueError("games and m must be non-negative")
+    denominator = games + m
+    return residual_sum / denominator if denominator else 0.0
+
+
+def expected_centered_excess_delta(residual_sum: float, games: int,
+                                   expected_delta: float, m_pair: float) -> float:
+    """Shrink observed-minus-expected matchup residual directly toward zero."""
+    if games < 0 or m_pair < 0:
+        raise ValueError("games and m_pair must be non-negative")
+    denominator = games + m_pair
+    if games == 0 or denominator == 0:
+        return 0.0
+    raw_pair_delta = residual_sum / games
+    return (games / denominator) * (raw_pair_delta - expected_delta)
+
+
+def downside_score(matchup_deltas: dict[str, float], pick_shares: dict[str, float]) -> float:
+    """Return pro-pick-weighted downside; positive matchups contribute zero."""
+    weighted_squares = sum(
+        max(0.0, pick_shares.get(opponent, 0.0)) * min(0.0, delta) ** 2
+        for opponent, delta in matchup_deltas.items()
+    )
+    return math.sqrt(max(0.0, weighted_squares))
+
+
+def ally_synergy(residual_sum: float, games: int, delta_a: float,
+                 delta_b: float, m_syn: float) -> float:
+    """Shrink the duo's residual after subtracting both individual deltas."""
+    excess = residual_sum - games * (delta_a + delta_b)
+    return empirical_bayes_delta(excess, games, m_syn)
+
+
+def _classify_ban_phases(active_entries: list[Any]) -> list[str]:
+    picks_seen = 0
+    phases = []
+    for entry in active_entries:
+        if entry.action == "pick":
+            picks_seen += 1
+        elif entry.action == "ban":
+            phases.append("BP1" if picks_seen < 3 else "BP2")
+    return phases
+
+
+def _validate_game_record(game: dict[str, Any]) -> None:
+    teams = game.get("teams")
+    picks = game.get("pick_order")
+    if not isinstance(teams, list) or len(teams) != 2 or not isinstance(picks, list) or len(picks) != 10:
+        raise ValueError(f"Expected two teams and ten ordered picks in {game.get('key')}")
+    if game.get("winner_team_id") not in {team.get("team_id") for team in teams}:
+        raise ValueError(f"Missing winner identity in {game.get('key')}")
+    for team in teams:
+        team_picks = team.get("picks", [])
+        bans = team.get("bans", [])
+        if len(team_picks) != 5 or {pick.get("role") for pick in team_picks} != set(ROLES):
+            raise ValueError(f"Expected one inferred pick per role for {game.get('key')}/{team.get('team_id')}")
+        ban_counts = Counter(ban.get("phase") for ban in bans)
+        if ban_counts["BP1"] > 3 or ban_counts["BP2"] > 2 or len(bans) > 5:
+            raise ValueError(f"Ban counts exceed draft limits for {game.get('key')}/{team.get('team_id')}")
+    if len({pick.get("key") for pick in picks}) != 10:
+        raise ValueError(f"Draft picks must be unique in {game.get('key')}")
+
+
+def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = None) -> dict[str, Any]:
+    """Aggregate a year slice from normalized, compact completed-game records."""
+    selected = [game for game in game_records if year is None or game["year"] == year]
+    for game in selected:
+        _validate_game_record(game)
+
+    baseline_counts = {
+        side: {"games": 0, "wins": 0}
+        for side in ("Blue", "Red")
+    }
+    for game in selected:
+        for team in game["teams"]:
+            side = team["side"]
+            baseline_counts[side]["games"] += 1
+            baseline_counts[side]["wins"] += int(game["winner_team_id"] == team["team_id"])
+    baselines = {
+        side: {
+            **counts,
+            "p_base": counts["wins"] / counts["games"] if counts["games"] else 0.0,
+        }
+        for side, counts in baseline_counts.items()
+    }
+
+    champion_stats: dict[tuple[str, str], dict[str, Any]] = defaultdict(lambda: {
+        "champion_key": "", "champion_name": "", "role": "", "games": 0, "wins": 0,
+        "blue_games": 0, "red_games": 0, "residual_sum": 0.0,
+    })
+    enemy_role_counts: dict[str, Counter[str]] = defaultdict(Counter)
+    pair_stats: dict[tuple[str, str, str], dict[str, Any]] = defaultdict(lambda: {
+        "champion_key": "", "champion_name": "", "games": 0, "wins": 0,
+        "residual_sum": 0.0,
+    })
+    team_stats: dict[str, dict[str, Any]] = {}
+    response_stats: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def team_bucket(team_id: str, team_name: str) -> dict[str, Any]:
+        if team_id not in team_stats:
+            team_stats[team_id] = {
+                "id": team_id,
+                "name": team_name,
+                "games": 0,
+                "bans": {
+                    key: {"games": 0, "champions": {}}
+                    for key in ("bp1_made", "bp1_faced", "bp2_made", "bp2_faced")
+                },
+                "duo_accumulators": {category: {} for category in DUO_ROLES},
+            }
+        return team_stats[team_id]
+
+    residual_by_game_team: dict[tuple[str, str], float] = {}
+    for game in selected:
+        teams_by_id = {team["team_id"]: team for team in game["teams"]}
+        for team in game["teams"]:
+            team_id = team["team_id"]
+            won = int(game["winner_team_id"] == team_id)
+            residual = won - baselines[team["side"]]["p_base"]
+            residual_by_game_team[(game["key"], team_id)] = residual
+            aggregate = team_bucket(team_id, team["team_name"])
+            aggregate["games"] += 1
+            own_bans = team["bans"]
+            enemy = teams_by_id[next(other for other in teams_by_id if other != team_id)]
+            for phase, prefix in (("BP1", "bp1"), ("BP2", "bp2")):
+                for perspective in ("made", "faced"):
+                    aggregate["bans"][f"{prefix}_{perspective}"]["games"] += 1
+                for ban in own_bans:
+                    if ban["phase"] == phase:
+                        target = aggregate["bans"][f"{prefix}_made"]["champions"]
+                        item = target.setdefault(ban["key"], {"champion_key": ban["key"], "champion_name": ban["name"], "n": 0})
+                        item["n"] += 1
+                for ban in enemy["bans"]:
+                    if ban["phase"] == phase:
+                        target = aggregate["bans"][f"{prefix}_faced"]["champions"]
+                        item = target.setdefault(ban["key"], {"champion_key": ban["key"], "champion_name": ban["name"], "n": 0})
+                        item["n"] += 1
+
+            by_role = {pick["role"]: pick for pick in team["picks"]}
+            opponent = teams_by_id[next(other for other in teams_by_id if other != team_id)]
+            opponent_by_role = {pick["role"]: pick for pick in opponent["picks"]}
+            for role, pick in by_role.items():
+                key = (pick["key"], role)
+                stats = champion_stats[key]
+                stats.update({"champion_key": pick["key"], "champion_name": pick["name"], "role": role})
+                stats["games"] += 1
+                stats["wins"] += won
+                stats[f"{team['side'].lower()}_games"] += 1
+                stats["residual_sum"] += residual
+                enemy_pick = opponent_by_role[role]
+                enemy_role_counts[role][enemy_pick["key"]] += 1
+                pair_key = (pick["key"], role, enemy_pick["key"])
+                pair = pair_stats[pair_key]
+                pair.update({"champion_key": enemy_pick["key"], "champion_name": enemy_pick["name"]})
+                pair["games"] += 1
+                pair["wins"] += won
+                pair["residual_sum"] += residual
+
+        ordered_picks = game["pick_order"]
+        for rotation, source_positions, reply_positions in ROTATIONS:
+            for position in source_positions:
+                source = ordered_picks[position]
+                pattern_key = source["key"], rotation
+                pattern = response_stats.setdefault(pattern_key, {
+                    "champion_key": source["key"], "champion_name": source["name"],
+                    "rotation": rotation, "N": 0, "replies": {},
+                })
+                pattern["N"] += 1
+                for reply_position in reply_positions:
+                    reply = ordered_picks[reply_position]
+                    if reply["team_id"] == source["team_id"]:
+                        raise ValueError(f"Next-rotation pick is not opposing in {game.get('key')}/{rotation}")
+                    item = pattern["replies"].setdefault(reply["key"], {
+                        "champion_key": reply["key"], "champion_name": reply["name"], "n": 0,
+                    })
+                    item["n"] += 1
+
+    champion_deltas = {
+        key: empirical_bayes_delta(stats["residual_sum"], stats["games"], HYPERPARAMETERS["m"])
+        for key, stats in champion_stats.items()
+    }
+    matchup_deltas: dict[tuple[str, str], dict[str, float]] = defaultdict(dict)
+    matchup_rows: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for (champion_key, role, opponent_key), stats in pair_stats.items():
+        raw_pair_delta = stats["residual_sum"] / stats["games"]
+        expected_delta = champion_deltas[(champion_key, role)] - champion_deltas[(opponent_key, role)]
+        excess_delta = expected_centered_excess_delta(
+            stats["residual_sum"], stats["games"], expected_delta, HYPERPARAMETERS["m_pair"],
+        )
+        matchup_deltas[(champion_key, role)][opponent_key] = excess_delta
+        matchup_rows[(champion_key, role)].append({
+            "opp": stats["champion_name"],
+            "champion_key": opponent_key,
+            "champion_name": stats["champion_name"],
+            "games": stats["games"],
+            "wins": stats["wins"],
+            "raw_pair_delta": raw_pair_delta,
+            "e_delta": expected_delta,
+            "excess_delta": excess_delta,
+            "delta": excess_delta,
+        })
+    role_pool_sizes = {role: sum(counts.values()) for role, counts in enemy_role_counts.items()}
+    blindability = []
+    for key, stats in champion_stats.items():
+        champion_key, role = key
+        total_enemy_picks = role_pool_sizes.get(role, 0)
+        pick_shares = {
+            opponent: count / total_enemy_picks
+            for opponent, count in enemy_role_counts.get(role, {}).items()
+        } if total_enemy_picks else {}
+        downside = downside_score(matchup_deltas.get(key, {}), pick_shares)
+        delta_eb = champion_deltas[key]
+        blindability.append({
+            **{name: stats[name] for name in (
+                "champion_key", "champion_name", "role", "games", "wins", "blue_games", "red_games",
+            )},
+            "delta_eb": delta_eb,
+            "downside": downside,
+            "blind": delta_eb - HYPERPARAMETERS["beta"] * downside,
+            "top_matchups": [row for row in sorted(
+                (row for row in matchup_rows.get(key, []) if row["excess_delta"] < 0),
+                key=lambda row: row["excess_delta"],
+            )[:3]],
+        })
+
+    for game in selected:
+        for team in game["teams"]:
+            team_id = team["team_id"]
+            residual = residual_by_game_team[(game["key"], team_id)]
+            by_role = {pick["role"]: pick for pick in team["picks"]}
+            for category, (role_a, role_b) in DUO_ROLES.items():
+                pick_a, pick_b = by_role[role_a], by_role[role_b]
+                duo_key = (pick_a["key"], pick_b["key"])
+                entries = team_stats[team_id]["duo_accumulators"][category]
+                record = entries.setdefault(duo_key, {
+                    "champion_a": {"champion_key": pick_a["key"], "champion_name": pick_a["name"]},
+                    "champion_b": {"champion_key": pick_b["key"], "champion_name": pick_b["name"]},
+                    "games": 0, "wins": 0, "blue_games": 0, "red_games": 0,
+                    "baseline_sum": 0.0, "synergy_residual_sum": 0.0,
+                })
+                record["games"] += 1
+                record["wins"] += int(game["winner_team_id"] == team_id)
+                record[f"{team['side'].lower()}_games"] += 1
+                baseline = baselines[team["side"]]["p_base"]
+                record["baseline_sum"] += baseline
+                record["synergy_residual_sum"] += residual
+
+    serialized_teams = {}
+    for team_id, team in team_stats.items():
+        bans = {}
+        for key, bucket in team["bans"].items():
+            bans[key] = {
+                "games": bucket["games"],
+                "champions": sorted(bucket["champions"].values(), key=lambda item: (-item["n"], item["champion_name"])),
+            }
+        duos = {}
+        for category, entries in team["duo_accumulators"].items():
+            duo_rows = []
+            for row in entries.values():
+                games = row["games"]
+                duo_rows.append({
+                    "champion_a": row["champion_a"],
+                    "champion_b": row["champion_b"],
+                    "games": games,
+                    "wins": row["wins"],
+                    "blue_games": row["blue_games"],
+                    "red_games": row["red_games"],
+                    "baseline_rate": row["baseline_sum"] / games if games else 0.0,
+                    "delta_a": champion_deltas[(row["champion_a"]["champion_key"], DUO_ROLES[category][0])],
+                    "delta_b": champion_deltas[(row["champion_b"]["champion_key"], DUO_ROLES[category][1])],
+                    "synergy": ally_synergy(
+                        row["synergy_residual_sum"], games,
+                        champion_deltas[(row["champion_a"]["champion_key"], DUO_ROLES[category][0])],
+                        champion_deltas[(row["champion_b"]["champion_key"], DUO_ROLES[category][1])],
+                        HYPERPARAMETERS["m_syn"],
+                    ),
+                })
+            duos[category] = sorted(duo_rows, key=lambda row: (-row["games"], -row["wins"], row["champion_a"]["champion_name"]))[:10]
+        serialized_teams[team_id] = {
+            "id": team_id,
+            "name": team["name"],
+            "games": team["games"],
+            "bans": bans,
+            "duos": duos,
+        }
+
+    responses = []
+    for pattern in response_stats.values():
+        replies = [
+            {**reply, "N": pattern["N"]}
+            for reply in pattern["replies"].values()
+        ]
+        replies.sort(key=lambda reply: (-reply["n"], reply["champion_name"]))
+        responses.append({
+            "champion_key": pattern["champion_key"],
+            "champion_name": pattern["champion_name"],
+            "rotation": pattern["rotation"],
+            "N": pattern["N"],
+            "replies": replies[:8],
+        })
+    responses.sort(key=lambda row: (-row["N"], row["champion_name"], row["rotation"]))
+    side_total_games = sum(value["games"] for value in baseline_counts.values())
+    side_expected_wins = sum(value["wins"] for value in baseline_counts.values())
+    return {
+        "games": len(selected),
+        "incomplete_ban_games": sum(game.get("ban_count", 10) != 10 for game in selected),
+        "team_games": side_total_games,
+        "league_baseline": side_expected_wins / side_total_games if side_total_games else 0.0,
+        "baselines": baselines,
+        "blindability": sorted(blindability, key=lambda row: (-row["blind"], row["champion_name"], row["role"])),
+        "teams": serialized_teams,
+        "response_patterns": responses,
+    }
+
+
+def aggregate_slice3(game_records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Build both supported temporal slices from normalized game records."""
+    return {
+        "meta": {"hyperparameters": dict(HYPERPARAMETERS), "downside_method": DOWNSIDE_METHOD},
+        "all": aggregate_year_slice(game_records),
+        "y2026": aggregate_year_slice(game_records, "2026"),
+    }
+
+
+def _cache_fingerprint(data_dir: Path, series_rows: dict[str, dict[str, str]], games: dict) -> str:
+    digest = hashlib.sha256()
+    for name in (
+        "lol/series.csv", "meta/games.csv", "meta/rosters.csv", "meta/characters.csv", "meta/teams.csv",
+    ):
+        path = data_dir / name
+        digest.update(name.encode())
+        digest.update(path.read_bytes())
+    role_path = Path(__file__).resolve().parents[1] / "data" / "champion_roles.json"
+    digest.update(role_path.read_bytes())
+    for source in (Path(__file__), Path(__file__).with_name("build_slice1.py"), Path(__file__).with_name("build_slice2.py")):
+        digest.update(source.read_bytes())
+    for series_id in sorted({game.series_id for game in games.values()}):
+        row = series_rows.get(series_id)
+        if not row or not row.get("file"):
+            raise ValueError(f"No feed index entry for completed series {series_id}")
+        feed = data_dir / str(row["file"])
+        stat = feed.stat()
+        digest.update(f"{series_id}:{stat.st_size}:{stat.st_mtime_ns}".encode())
+    return digest.hexdigest()
+
+
+def _records_from_scanned_data(games: dict, session_data: dict, inferences: list[Any], team_names: dict[str, str]) -> list[dict[str, Any]]:
+    inferences_by_game: dict[tuple[str, int, str], dict[str, Any]] = defaultdict(dict)
+    for inference in inferences:
+        inferences_by_game[inference.game.key][inference.team_id] = inference
+    records = []
+    for game in sorted(games.values(), key=lambda item: (item.series_id, item.session, item.game_number, item.game_id)):
+        session = session_data.get((game.series_id, game.session))
+        active_entries = [entry for entry in (session.drafts.get(game.key, []) if session else []) if entry.active]
+        ordered_picks = [entry for entry in active_entries if entry.action == "pick"]
+        ordered_bans = [entry for entry in active_entries if entry.action == "ban"]
+        if len(ordered_picks) != 10 or len(ordered_bans) > 10:
+            raise ValueError(f"Expected ten active picks and at most ten bans in {game.key}; found {len(ordered_picks)}/{len(ordered_bans)}")
+        teams = []
+        team_ids = (game.team1_id, game.team2_id)
+        team_sides = {game.team1_id: game.team1_side, game.team2_id: game.team2_side}
+        role_by_team = {}
+        for team_id in team_ids:
+            inference = inferences_by_game.get(game.key, {}).get(team_id)
+            if inference is None:
+                raise ValueError(f"Missing inferred roles for {game.key}/{team_id}")
+            role_by_team[team_id] = {player.champion_key: player.role for player in inference.players}
+            teams.append({
+                "team_id": team_id,
+                "team_name": team_names.get(team_id) or (game.team1_name if team_id == game.team1_id else game.team2_name),
+                "side": team_sides[team_id],
+                "picks": [],
+                "bans": [],
+            })
+        team_by_id = {team["team_id"]: team for team in teams}
+        pick_order = []
+        for order, entry in enumerate(ordered_picks, start=1):
+            role = role_by_team.get(entry.team_id, {}).get(entry.champion_key)
+            if role not in ROLES:
+                raise ValueError(f"Could not join inferred role for {entry.champion_name} in {game.key}/{entry.team_id}")
+            pick = {
+                "key": entry.champion_key,
+                "name": entry.champion_name,
+                "role": role,
+                "order": order,
+            }
+            team_by_id[entry.team_id]["picks"].append(pick)
+            pick_order.append({"team_id": entry.team_id, "key": entry.champion_key, "name": entry.champion_name})
+        ban_phases = iter(_classify_ban_phases(active_entries))
+        for entry in ordered_bans:
+            if entry.team_id not in team_by_id:
+                raise ValueError(f"Unknown ban actor {entry.team_id} in {game.key}")
+            team_by_id[entry.team_id]["bans"].append({
+                "key": entry.champion_key,
+                "name": entry.champion_name,
+                "phase": next(ban_phases),
+            })
+        record = {
+            "key": f"{game.series_id}:{game.session}:{game.game_id}",
+            "year": game.year,
+            "game_number": game.game_number,
+            "ban_count": len(ordered_bans),
+            "winner_team_id": game.winner_team_id,
+            "teams": teams,
+            "pick_order": pick_order,
+        }
+        _validate_game_record(record)
+        records.append(record)
+    return records
+
+
+def _load_draft_cache(fingerprint: str | None) -> list[dict[str, Any]] | None:
+    try:
+        with CACHE_PATH.open("rb") as handle:
+            cached = pickle.load(handle)
+        if (fingerprint is None or cached.get("fingerprint") == fingerprint) and isinstance(cached.get("games"), list):
+            return cached["games"]
+    except (OSError, EOFError, ValueError, TypeError, AttributeError, pickle.UnpicklingError):
+        return None
+    return None
+
+
+def _write_draft_cache(fingerprint: str, game_records: list[dict[str, Any]]) -> None:
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    temporary = CACHE_PATH.with_suffix(".tmp")
+    with temporary.open("wb") as handle:
+        pickle.dump({"fingerprint": fingerprint, "games": game_records}, handle, protocol=pickle.HIGHEST_PROTOCOL)
+    temporary.replace(CACHE_PATH)
+
+
+def build_slice3(data_dir: Path = DATA_DIR, output_dir: Path = OUTPUT_DIR,
+                 write: bool = True, workers: int = 4, refresh_cache: bool = False) -> dict[str, Any]:
+    """Aggregate cached drafts by default; refresh explicitly when source data changes."""
+    if workers != 4:
+        raise ValueError("Slice 3 feed scanning is configured for --workers 4")
+    if not refresh_cache:
+        game_records = _load_draft_cache(None)
+        if game_records is None:
+            raise ValueError("Slice 3 draft cache unavailable; use --refresh-cache to rebuild it")
+    else:
+        series_rows, valid_sessions, games, game_dates = _load_completed_games(data_dir)
+        roster_by_game = _load_rosters(data_dir, games)
+        for game in games.values():
+            for team_id in (game.team1_id, game.team2_id):
+                active_count = sum(
+                    player["team_id"] == team_id for player in roster_by_game.get(game.key, {}).values()
+                )
+                if active_count != 5:
+                    raise ValueError(f"Expected five active roster rows for {game.key}/{team_id}; found {active_count}")
+        fingerprint = _cache_fingerprint(data_dir, series_rows, games)
+        game_records = _load_draft_cache(fingerprint)
+        if game_records is None:
+            session_data, telemetry, durations = _scan_feeds(
+                data_dir, series_rows, valid_sessions, games, game_dates, roster_by_game,
+            )
+            teams = {
+                str(row.get("team_id") or ""): normalize_name(row.get("name"))
+                for row in read_csv(data_dir / "meta" / "teams.csv")
+                if (row.get("title") or "lol").lower() == "lol"
+            }
+            inferences = _infer_team_games(
+                games, game_dates, roster_by_game, telemetry, durations,
+                load_roles(), teams,
+            )
+            if len(inferences) != len(games) * 2:
+                raise ValueError(f"Expected two team-game inferences per game; found {len(inferences)}")
+            game_records = _records_from_scanned_data(games, session_data, inferences, teams)
+            _write_draft_cache(fingerprint, game_records)
+    result = aggregate_slice3(game_records)
+    if write:
+        output_dir.mkdir(parents=True, exist_ok=True)
+        payload = orjson.dumps(result, option=orjson.OPT_INDENT_2).decode("utf-8") if orjson else json.dumps(result, ensure_ascii=False, indent=2)
+        (output_dir / "slice3.json").write_text(payload + "\n", encoding="utf-8")
+    return result
+
+
+def _print_sanity(result: dict[str, Any]) -> None:
+    all_data = result["all"]
+    c9 = next((team for team in all_data["teams"].values() if team["name"].lower() == "cloud9 kia"), None)
+    if c9:
+        for key in ("bp1_made", "bp2_made"):
+            top = c9["bans"][key]["champions"][:3]
+            print(f"Cloud9 Kia {key}: " + ", ".join(f"{item['champion_name']} {item['n']}/{c9['bans'][key]['games']}" for item in top))
+        duo = c9["duos"]["JGL+MID"][:1]
+        if duo:
+            row = duo[0]
+            print(f"Cloud9 Kia top JGL+MID: {row['champion_a']['champion_name']} + {row['champion_b']['champion_name']} ({row['games']} games)")
+    top_pick = all_data["blindability"][:1]
+    if top_pick:
+        row = top_pick[0]
+        print(f"Top Blindable pick: {row['champion_name']} {row['role']} (n={row['games']}, blind={row['blind']:.4f})")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workers", type=int, default=4, help="parallel feed workers (default: 4)")
+    parser.add_argument("--refresh-cache", action="store_true", help="validate or rebuild the draft cache from source data")
+    args = parser.parse_args()
+    started = time.perf_counter()
+    if not args.refresh_cache:
+        print("Using existing Slice 3 draft cache without source fingerprint validation.")
+    result = build_slice3(workers=args.workers, refresh_cache=args.refresh_cache)
+    print(f"Wrote Slice 3 aggregates: {result['all']['games']:,} all-slice games and {result['y2026']['games']:,} in 2026")
+    _print_sanity(result)
+    print(f"Slice 3 runtime: {time.perf_counter() - started:.1f}s")
+
+
+if __name__ == "__main__":
+    main()

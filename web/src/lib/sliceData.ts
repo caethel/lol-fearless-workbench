@@ -75,6 +75,90 @@ export type ObjectiveData = {
   y2026: ObjectiveYearSlice
 }
 
+export type Slice3ChampionRef = {
+  champion_key: string
+  champion_name: string
+}
+
+export type Slice3BanBucket = {
+  games: number
+  champions: (Slice3ChampionRef & { n: number })[]
+}
+
+export type Slice3Duo = {
+  champion_a: Slice3ChampionRef
+  champion_b: Slice3ChampionRef
+  games: number
+  wins: number
+  blue_games: number
+  red_games: number
+  baseline_rate: number
+  delta_a: number
+  delta_b: number
+  synergy: number
+}
+
+export type Slice3Team = {
+  id: string
+  name: string
+  games: number
+  bans: Record<'bp1_made' | 'bp1_faced' | 'bp2_made' | 'bp2_faced', Slice3BanBucket>
+  duos: Record<'JGL+MID' | 'BOT+SUP', Slice3Duo[]>
+}
+
+export type Slice3Matchup = Slice3ChampionRef & {
+  opp: string
+  games: number
+  wins: number
+  delta: number
+  raw_pair_delta?: number
+  e_delta?: number
+  excess_delta?: number
+}
+
+export type Slice3Blindability = Slice3ChampionRef & {
+  role: Role
+  games: number
+  wins: number
+  blue_games: number
+  red_games: number
+  delta_eb: number
+  downside: number
+  blind: number
+  top_matchups: Slice3Matchup[]
+}
+
+export type Slice3ResponseReply = Slice3ChampionRef & {
+  n: number
+  N: number
+}
+
+export type Slice3ResponsePattern = Slice3ChampionRef & {
+  rotation: string
+  N: number
+  replies: Slice3ResponseReply[]
+}
+
+export type Slice3YearSlice = {
+  games: number
+  incomplete_ban_games: number
+  team_games: number
+  league_baseline: number
+  baselines: Record<Side, { games: number; wins: number; p_base: number }>
+  blindability: Slice3Blindability[]
+  teams: Record<string, Slice3Team>
+  response_patterns: Slice3ResponsePattern[]
+}
+
+export type Slice3Data = {
+  meta: {
+    hyperparameters: { m: number; m_pair: number; m_syn: number; beta: number }
+    downside_method?: string
+  }
+  all: Slice3YearSlice
+  y2026: Slice3YearSlice
+}
+
 export type TeamMatchupRecord = {
   overall: TeamRecordCounts
   sides: Record<Side, TeamRecordCounts>
@@ -129,6 +213,7 @@ export type SliceData = {
   teams: Team[]
   meta: MetaSummary
   objectives: ObjectiveData | null
+  slice3: Slice3Data | null
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -195,6 +280,100 @@ export function parseObjectiveData(value: unknown): ObjectiveData | null {
     || !isObjectiveYearSlice(value.all)
     || !isObjectiveYearSlice(value.y2026)) return null
   return value as unknown as ObjectiveData
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+function isChampionRef(value: unknown): value is Slice3ChampionRef {
+  return isRecord(value) && typeof value.champion_key === 'string'
+    && typeof value.champion_name === 'string'
+}
+
+function isSlice3BanBucket(value: unknown): value is Slice3BanBucket {
+  if (!isRecord(value) || !isCount(value.games) || !Array.isArray(value.champions)) return false
+  const games = value.games
+  return value.champions.every((row) => isRecord(row)
+      && typeof row.champion_key === 'string' && typeof row.champion_name === 'string'
+      && isCount(row.n) && row.n <= games)
+}
+
+function isSlice3Duo(value: unknown): value is Slice3Duo {
+  return isRecord(value) && isChampionRef(value.champion_a) && isChampionRef(value.champion_b)
+    && isCount(value.games) && isCount(value.wins) && value.wins <= value.games
+    && isCount(value.blue_games) && isCount(value.red_games)
+    && value.blue_games + value.red_games === value.games
+    && isRate(value.baseline_rate) && isFiniteNumber(value.delta_a)
+    && isFiniteNumber(value.delta_b) && isFiniteNumber(value.synergy)
+}
+
+function isSlice3Team(value: unknown): value is Slice3Team {
+  if (!isRecord(value) || typeof value.id !== 'string' || typeof value.name !== 'string'
+    || !isCount(value.games) || !isRecord(value.bans) || !isRecord(value.duos)) return false
+  const { bans, duos, games } = value
+  const banKeys = ['bp1_made', 'bp1_faced', 'bp2_made', 'bp2_faced'] as const
+  const duoKeys = ['JGL+MID', 'BOT+SUP'] as const
+  return banKeys.every((key) => {
+    const bucket = bans[key]
+    return isSlice3BanBucket(bucket) && bucket.games === games
+  })
+    && duoKeys.every((key) => Array.isArray(duos[key]) && duos[key].every(isSlice3Duo))
+}
+
+function isSlice3Matchup(value: unknown): value is Slice3Matchup {
+  return isRecord(value) && typeof value.champion_key === 'string' && typeof value.champion_name === 'string'
+    && typeof value.opp === 'string' && isCount(value.games) && isCount(value.wins)
+    && value.wins <= value.games && isFiniteNumber(value.delta)
+    && (value.raw_pair_delta === undefined || isFiniteNumber(value.raw_pair_delta))
+    && (value.e_delta === undefined || isFiniteNumber(value.e_delta))
+    && (value.excess_delta === undefined || isFiniteNumber(value.excess_delta))
+}
+
+function isSlice3Blindability(value: unknown): value is Slice3Blindability {
+  return isRecord(value) && typeof value.champion_key === 'string' && typeof value.champion_name === 'string'
+    && typeof value.role === 'string' && roles.includes(value.role as Role)
+    && isCount(value.games) && isCount(value.wins) && value.wins <= value.games
+    && isCount(value.blue_games) && isCount(value.red_games)
+    && value.blue_games + value.red_games === value.games
+    && isFiniteNumber(value.delta_eb) && isFiniteNumber(value.downside) && value.downside >= 0
+    && isFiniteNumber(value.blind) && Array.isArray(value.top_matchups)
+    && value.top_matchups.length <= 3 && value.top_matchups.every(isSlice3Matchup)
+}
+
+function isSlice3ResponsePattern(value: unknown): value is Slice3ResponsePattern {
+  return isRecord(value) && typeof value.champion_key === 'string'
+    && typeof value.champion_name === 'string' && typeof value.rotation === 'string'
+    && isCount(value.N) && Array.isArray(value.replies)
+    && value.replies.every((reply) => isRecord(reply)
+      && typeof reply.champion_key === 'string' && typeof reply.champion_name === 'string'
+      && isCount(reply.n) && isCount(reply.N) && reply.n <= reply.N && reply.N === value.N)
+}
+
+function isSlice3YearSlice(value: unknown): value is Slice3YearSlice {
+  if (!isRecord(value) || !isCount(value.games) || !isCount(value.incomplete_ban_games)
+    || value.incomplete_ban_games > value.games || !isCount(value.team_games)
+    || !isRate(value.league_baseline) || !isRecord(value.baselines)
+    || !Array.isArray(value.blindability) || !value.blindability.every(isSlice3Blindability)
+    || !isRecord(value.teams) || !Object.values(value.teams).every(isSlice3Team)
+    || !Array.isArray(value.response_patterns) || !value.response_patterns.every(isSlice3ResponsePattern)) return false
+  const baselines = value.baselines
+  return (['Blue', 'Red'] as const).every((side) => {
+    const baseline = baselines[side]
+    return isRecord(baseline) && isCount(baseline.games) && isCount(baseline.wins)
+      && baseline.wins <= baseline.games && isRate(baseline.p_base)
+      && (baseline.games === 0 ? baseline.p_base === 0 : baseline.p_base === baseline.wins / baseline.games)
+  })
+}
+
+export function parseSlice3Data(value: unknown): Slice3Data | null {
+  if (!isRecord(value) || !isRecord(value.meta) || !isRecord(value.meta.hyperparameters)) return null
+  const hyperparameters = value.meta.hyperparameters
+  if (!['m', 'm_pair', 'm_syn', 'beta'].every((key) => isFiniteNumber(hyperparameters[key])
+    && hyperparameters[key] >= 0) || (value.meta.downside_method !== undefined
+      && typeof value.meta.downside_method !== 'string')
+    || !isSlice3YearSlice(value.all) || !isSlice3YearSlice(value.y2026)) return null
+  return value as unknown as Slice3Data
 }
 
 function isRate(value: unknown): value is number {
@@ -385,7 +564,7 @@ function isMetaSummary(value: unknown): value is MetaSummary {
 }
 
 export function parseSliceData(champions: unknown, teams: unknown, meta: unknown,
-                               objectives?: unknown): SliceData {
+                               objectives?: unknown, slice3?: unknown): SliceData {
   if (!Array.isArray(champions) || !champions.every(isChampion)) {
     throw new Error('champions.json does not match the expected aggregate format.')
   }
@@ -402,5 +581,11 @@ export function parseSliceData(champions: unknown, teams: unknown, meta: unknown
     throw new Error('Aggregate files contain duplicate champion keys or team IDs.')
   }
 
-  return { champions, teams, meta, objectives: parseObjectiveData(objectives) }
+  return {
+    champions,
+    teams,
+    meta,
+    objectives: parseObjectiveData(objectives),
+    slice3: parseSlice3Data(slice3),
+  }
 }
