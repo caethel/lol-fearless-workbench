@@ -1,4 +1,49 @@
 export type Side = 'Blue' | 'Red'
+export type Role = 'TOP' | 'JGL' | 'MID' | 'BOT' | 'SUP'
+export type YearSlice = 'all' | 'y2026'
+export type GameNumberBucket = 'all_games' | 'g1_2' | 'g3_plus'
+
+export type RoleSplitStats = {
+  games: number
+  wins: number
+  role_share: number
+  blue_games: number
+  blue_wins: number
+  red_games: number
+  red_wins: number
+}
+
+export type RolePoolChampion = {
+  games: number
+  wins: number
+  blue_games: number
+  red_games: number
+}
+
+export type DraftSlotRoleCounts = {
+  blue_games: number
+  red_games: number
+  slots: Record<string, Record<Role, number>>
+  slot_games: Record<string, number>
+  pick_order: Record<string, Record<Role, number>>
+  pick_order_games: Record<string, number>
+  late_hold: Record<Side, Record<Role, number>>
+  early_hold?: Record<Side, Record<Role, number>>
+}
+
+export type DraftSlotRoleMatrix = DraftSlotRoleCounts & {
+  game_number_buckets?: Record<GameNumberBucket, DraftSlotRoleCounts>
+}
+
+export type TeamRecordCounts = {
+  games: number
+  wins: number
+}
+
+export type TeamMatchupRecord = {
+  overall: TeamRecordCounts
+  sides: Record<Side, TeamRecordCounts>
+}
 
 export type Champion = {
   key: string
@@ -10,6 +55,7 @@ export type Champion = {
   picksByYear: Record<'2025' | '2026', number>
   pickWinrate: number | null
   pickWinCounts: { wins: number; picks: number }
+  roleSplits?: Record<YearSlice, Record<Role, RoleSplitStats>>
 }
 
 export type Team = {
@@ -18,7 +64,10 @@ export type Team = {
   gamesPlayed: number
   gamesPlayedByYear: Record<'2025' | '2026', number>
   winsBySide: Record<Side, number>
+  matchupRecord?: Record<YearSlice, TeamMatchupRecord>
   topPickedChampions: { key: string; name: string; picks: number }[]
+  rolePools?: Record<YearSlice, Record<Role, Record<string, RolePoolChampion>>>
+  draftSlotRoleMatrix?: Record<YearSlice, DraftSlotRoleMatrix>
 }
 
 export type MetaSummary = {
@@ -30,6 +79,14 @@ export type MetaSummary = {
   redWinrate: number
   gamesByYear: Record<'2025' | '2026', number>
   seriesByFormat: Record<'Bo1' | 'Bo3' | 'Bo5', number>
+  slice2?: {
+    teamGames: number
+    teamGamesByYear: Record<'2025' | '2026', number>
+    priorDisagreements: number
+    assignments: number
+    priorDisagreementRate: number
+    deltaConfidence: Record<'min' | 'p25' | 'p50' | 'p75' | 'p90' | 'p95' | 'max', number>
+  }
 }
 
 export type SliceData = { champions: Champion[]; teams: Team[]; meta: MetaSummary }
@@ -44,6 +101,132 @@ function isCount(value: unknown): value is number {
 
 function isRate(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1
+}
+
+const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
+const yearSlices: YearSlice[] = ['all', 'y2026']
+
+function isRoleSplitStats(value: unknown): value is RoleSplitStats {
+  return isRecord(value)
+    && isCount(value.games)
+    && isCount(value.wins)
+    && value.wins <= value.games
+    && isRate(value.role_share)
+    && isCount(value.blue_games)
+    && isCount(value.blue_wins)
+    && isCount(value.red_games)
+    && isCount(value.red_wins)
+    && value.blue_wins <= value.blue_games
+    && value.red_wins <= value.red_games
+}
+
+function isRoleCountMap(value: unknown): value is Record<Role, number> {
+  return isRecord(value) && roles.every((role) => isCount(value[role]))
+}
+
+function isTeamRecordCounts(value: unknown): value is TeamRecordCounts {
+  return isRecord(value) && isCount(value.games) && isCount(value.wins) && value.wins <= value.games
+}
+
+function isTeamMatchupRecord(value: unknown): value is TeamMatchupRecord {
+  if (!isRecord(value) || !isRecord(value.sides)) return false
+  const overall = value.overall
+  const blue = value.sides.Blue
+  const red = value.sides.Red
+  return isTeamRecordCounts(overall)
+    && isTeamRecordCounts(blue)
+    && isTeamRecordCounts(red)
+    && blue.games + red.games === overall.games
+    && blue.wins + red.wins === overall.wins
+}
+
+function isRoleSplits(value: unknown): value is Record<YearSlice, Record<Role, RoleSplitStats>> {
+  if (!isRecord(value)) return false
+  return yearSlices.every((year) => {
+    const yearValue = value[year]
+    return isRecord(yearValue) && roles.every((role) => isRoleSplitStats(yearValue[role]))
+  })
+}
+
+function isRolePools(value: unknown): value is Team['rolePools'] {
+  if (!isRecord(value)) return false
+  return yearSlices.every((year) => {
+    const yearValue = value[year]
+    return isRecord(yearValue) && roles.every((role) => {
+      const roleValue = yearValue[role]
+      return isRecord(roleValue) && Object.values(roleValue).every((stats) =>
+        isRecord(stats) && isCount(stats.games) && isCount(stats.wins)
+          && stats.wins <= stats.games && isCount(stats.blue_games) && isCount(stats.red_games)
+          && stats.blue_games + stats.red_games === stats.games)
+    })
+  })
+}
+
+function isSlotRoleCounts(value: unknown): value is DraftSlotRoleCounts {
+  if (!isRecord(value) || !isRecord(value.slots) || !isRecord(value.slot_games)
+    || !isRecord(value.pick_order) || !isRecord(value.pick_order_games)
+    || !isRecord(value.late_hold)) return false
+  const slots = [...Array.from({ length: 5 }, (_, index) => `B${index + 1}`),
+    ...Array.from({ length: 5 }, (_, index) => `R${index + 1}`)]
+  const pickOrders = Array.from({ length: 10 }, (_, index) => `P${index + 1}`)
+  const slotCounts = value.slots as Record<string, unknown>
+  const slotGames = value.slot_games as Record<string, unknown>
+  const pickOrderCounts = value.pick_order as Record<string, unknown>
+  const pickOrderGames = value.pick_order_games as Record<string, unknown>
+  const lateHold = value.late_hold as Record<string, unknown>
+  return isCount(value.blue_games)
+    && isCount(value.red_games)
+    && slots.every((slot) => isRoleCountMap(slotCounts[slot]) && isCount(slotGames[slot]))
+    && pickOrders.every((pick) => isRoleCountMap(pickOrderCounts[pick])
+      && isCount(pickOrderGames[pick]))
+    && isRoleCountMap(lateHold.Blue)
+    && isRoleCountMap(lateHold.Red)
+    && (value.early_hold === undefined || isRecord(value.early_hold)
+      && isRoleCountMap(value.early_hold.Blue) && isRoleCountMap(value.early_hold.Red))
+}
+
+function isSlotMatrix(value: unknown): value is DraftSlotRoleMatrix {
+  if (!isSlotRoleCounts(value) || !isRecord(value)) return false
+  const matrix = value as DraftSlotRoleCounts & { game_number_buckets?: unknown }
+  if (matrix.game_number_buckets === undefined) return true
+  const buckets = matrix.game_number_buckets
+  if (!isRecord(buckets)) return false
+  const names: GameNumberBucket[] = ['all_games', 'g1_2', 'g3_plus']
+  if (!names.every((name) => isSlotRoleCounts(buckets[name]))) return false
+  const allGames = buckets.all_games as DraftSlotRoleCounts
+  const firstBuckets = buckets.g1_2 as DraftSlotRoleCounts
+  const laterBuckets = buckets.g3_plus as DraftSlotRoleCounts
+  const earlyLateConserve = (matrix: DraftSlotRoleCounts) => {
+    const earlyHold = matrix.early_hold
+    if (!earlyHold) return true
+    return roles.every((role) =>
+      earlyHold.Blue[role] + matrix.late_hold.Blue[role] === matrix.blue_games
+      && earlyHold.Red[role] + matrix.late_hold.Red[role] === matrix.red_games)
+  }
+  return allGames.blue_games === matrix.blue_games
+    && allGames.red_games === matrix.red_games
+    && firstBuckets.blue_games + laterBuckets.blue_games === matrix.blue_games
+    && firstBuckets.red_games + laterBuckets.red_games === matrix.red_games
+    && earlyLateConserve(firstBuckets)
+    && earlyLateConserve(laterBuckets)
+    && earlyLateConserve(matrix)
+}
+
+function isSlice2Summary(value: unknown): value is NonNullable<MetaSummary['slice2']> {
+  if (!isRecord(value) || !isRecord(value.teamGamesByYear) || !isRecord(value.deltaConfidence)) return false
+  const quantiles = ['min', 'p25', 'p50', 'p75', 'p90', 'p95', 'max'] as const
+  const teamGamesByYear = value.teamGamesByYear
+  const deltaConfidence = value.deltaConfidence
+  return isCount(value.teamGames)
+    && isCount(teamGamesByYear['2025'])
+    && isCount(teamGamesByYear['2026'])
+    && isCount(value.priorDisagreements)
+    && isCount(value.assignments)
+    && value.priorDisagreements <= value.assignments
+    && isRate(value.priorDisagreementRate)
+    && quantiles.every((quantile) => typeof deltaConfidence[quantile] === 'number'
+      && Number.isFinite(deltaConfidence[quantile])
+      && deltaConfidence[quantile] >= 0)
 }
 
 function hasYearCounts(value: unknown): value is Record<'2025' | '2026', number> {
@@ -64,20 +247,28 @@ function isChampion(value: unknown): value is Champion {
     && isCount(value.pickWinCounts.wins)
     && isCount(value.pickWinCounts.picks)
     && value.pickWinCounts.wins <= value.pickWinCounts.picks
+    && (value.roleSplits === undefined || isRoleSplits(value.roleSplits))
 }
 
 function isTeam(value: unknown): value is Team {
   if (!isRecord(value) || !isRecord(value.winsBySide) || !Array.isArray(value.topPickedChampions)) return false
+  const draftSlotRoleMatrix = value.draftSlotRoleMatrix
+  const matchupRecord = value.matchupRecord
   return typeof value.id === 'string'
     && typeof value.name === 'string'
     && isCount(value.gamesPlayed)
     && hasYearCounts(value.gamesPlayedByYear)
     && isCount(value.winsBySide.Blue)
     && isCount(value.winsBySide.Red)
+    && (matchupRecord === undefined || isRecord(matchupRecord)
+      && yearSlices.every((year) => isTeamMatchupRecord(matchupRecord[year])))
     && value.topPickedChampions.every((champion) => isRecord(champion)
       && typeof champion.key === 'string'
       && typeof champion.name === 'string'
       && isCount(champion.picks))
+    && (value.rolePools === undefined || isRolePools(value.rolePools))
+    && (draftSlotRoleMatrix === undefined || isRecord(draftSlotRoleMatrix)
+      && yearSlices.every((year) => isSlotMatrix(draftSlotRoleMatrix[year])))
 }
 
 function isMetaSummary(value: unknown): value is MetaSummary {
@@ -92,6 +283,7 @@ function isMetaSummary(value: unknown): value is MetaSummary {
     && isCount(value.seriesByFormat.Bo1)
     && isCount(value.seriesByFormat.Bo3)
     && isCount(value.seriesByFormat.Bo5)
+    && (value.slice2 === undefined || isSlice2Summary(value.slice2))
 }
 
 export function parseSliceData(champions: unknown, teams: unknown, meta: unknown): SliceData {

@@ -17,6 +17,11 @@ from typing import Any
 
 import zstandard
 
+try:
+    import orjson
+except ImportError:
+    orjson = None
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = Path(os.environ.get("STL_DATA_DIR", "../stl-hackathon-2026-grid-starter"))
@@ -117,6 +122,12 @@ def read_csv(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle))
 
 
+def load_json(value: bytes | str) -> Any:
+    if orjson is not None:
+        return orjson.loads(value)
+    return json.loads(value)
+
+
 def series_format(state: Any) -> str | None:
     if not isinstance(state, dict):
         return None
@@ -215,7 +226,7 @@ def _session_number(sequence_number: Any, marker: bool, seen: bool,
 def load_roles() -> dict[str, list[str]]:
     if not ROLE_FILE.is_file():
         raise SliceDataError(f"Missing editable role source: {ROLE_FILE}")
-    raw = json.loads(ROLE_FILE.read_text(encoding="utf-8"))
+    raw = load_json(ROLE_FILE.read_bytes() if orjson is not None else ROLE_FILE.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise SliceDataError("champion_roles.json must be a display-name to role-list object")
     roles: dict[str, list[str]] = {}
@@ -258,6 +269,10 @@ def build_slice1(data_dir: Path = DATA_DIR, output_dir: Path = OUTPUT_DIR,
             game_number = int(row.get("game_number") or 0)
         except ValueError:
             game_number = 0
+        if not 1 <= game_number <= 5:
+            raise SliceDataError(
+                f"Invalid game_number {row.get('game_number')!r} for {series_id}/{row.get('game_id')}"
+            )
         completed = CompletedGame(
             series_id=series_id,
             session=session_number,
@@ -302,7 +317,7 @@ def build_slice1(data_dir: Path = DATA_DIR, output_dir: Path = OUTPUT_DIR,
             )
             with io.TextIOWrapper(reader, encoding="utf-8") as text:
                 for line in text:
-                    envelope = json.loads(line)
+                    envelope = load_json(line.encode("utf-8") if orjson is not None else line)
                     events = envelope.get("events", [])
                     marker = any(isinstance(event, dict)
                                  and event.get("type") == "grid-started-feed"
@@ -514,9 +529,11 @@ def build_slice1(data_dir: Path = DATA_DIR, output_dir: Path = OUTPUT_DIR,
     if write:
         output_dir.mkdir(parents=True, exist_ok=True)
         for filename, contents in output.items():
-            (output_dir / filename).write_text(
-                json.dumps(contents, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-            )
+            if orjson is not None:
+                payload = orjson.dumps(contents, option=orjson.OPT_INDENT_2).decode("utf-8") + "\n"
+            else:
+                payload = json.dumps(contents, ensure_ascii=False, indent=2) + "\n"
+            (output_dir / filename).write_text(payload, encoding="utf-8")
     return output
 
 

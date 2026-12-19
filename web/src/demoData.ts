@@ -1,4 +1,14 @@
-import { parseSliceData, type Champion, type SliceData, type Team } from './lib/sliceData'
+import {
+  parseSliceData,
+  type Champion,
+  type DraftSlotRoleCounts,
+  type DraftSlotRoleMatrix,
+  type Role,
+  type RoleSplitStats,
+  type SliceData,
+  type Team,
+  type YearSlice,
+} from './lib/sliceData'
 
 const championNames = [
   'Demo Champion 01', 'Demo Champion 02', 'Demo Champion 03', 'Demo Champion 04',
@@ -8,13 +18,139 @@ const championNames = [
   'Demo Champion 17', 'Demo Champion 18', 'Demo Champion 19', 'Demo Champion 20',
   'Demo Champion 21', 'Demo Champion 22', 'Demo Champion 23', 'Demo Champion 24',
 ]
-const roles = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
+const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
+
+function roleSplit(games: number, wins: number, share: number): RoleSplitStats {
+  const blueGames = Math.ceil(games / 2)
+  const redGames = games - blueGames
+  const blueWins = Math.min(blueGames, Math.round(wins / 2))
+  const redWins = Math.min(redGames, wins - blueWins)
+  return {
+    games,
+    wins,
+    role_share: share,
+    blue_games: blueGames,
+    blue_wins: blueWins,
+    red_games: redGames,
+    red_wins: redWins,
+  }
+}
+
+function roleStatsFor(role: Role, games: number, wins: number) {
+  return Object.fromEntries(roles.map((candidate) => [
+    candidate,
+    roleSplit(candidate === role ? games : 0, candidate === role ? wins : 0, candidate === role ? 1 : 0),
+  ])) as Record<Role, RoleSplitStats>
+}
+
+function makeSlotCounts(blueGames: number, redGames: number, shift: number): DraftSlotRoleCounts {
+  const slots = Object.fromEntries(
+    [...Array.from({ length: 5 }, (_, index) => `B${index + 1}`),
+      ...Array.from({ length: 5 }, (_, index) => `R${index + 1}`)].map((slot, index) => {
+      const role = roles[(index % roles.length + shift) % roles.length] as Role
+      return [slot, Object.fromEntries(roles.map((candidate) => [
+        candidate, slot.startsWith('B')
+          ? candidate === role ? blueGames : 0
+          : candidate === role ? redGames : 0,
+      ]))]
+    }),
+  ) as DraftSlotRoleMatrix['slots']
+  const slotGames = Object.fromEntries(Object.keys(slots).map((slot) => [
+    slot, slot.startsWith('B') ? blueGames : redGames,
+  ]))
+  const pickOrder = Object.fromEntries(Array.from({ length: 10 }, (_, index) => {
+    const role = roles[index % roles.length] as Role
+    const games = Math.ceil((blueGames + redGames) / 2)
+    return [`P${index + 1}`, Object.fromEntries(roles.map((candidate) => [
+      candidate, candidate === role ? games : 0,
+    ]))]
+  })) as DraftSlotRoleMatrix['pick_order']
+  const pickOrderGames = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [
+    `P${index + 1}`, Math.ceil((blueGames + redGames) / 2),
+  ]))
+  const lateHold = {
+    Blue: Object.fromEntries(roles.map((role) => [
+      role, (slots.B4 as Record<Role, number>)[role] + (slots.B5 as Record<Role, number>)[role],
+    ])) as Record<Role, number>,
+    Red: Object.fromEntries(roles.map((role) => [
+      role, (slots.R4 as Record<Role, number>)[role] + (slots.R5 as Record<Role, number>)[role],
+    ])) as Record<Role, number>,
+  }
+  const earlyHold = {
+    Blue: Object.fromEntries(roles.map((role) => [
+      role, (slots.B1 as Record<Role, number>)[role]
+        + (slots.B2 as Record<Role, number>)[role]
+        + (slots.B3 as Record<Role, number>)[role],
+    ])) as Record<Role, number>,
+    Red: Object.fromEntries(roles.map((role) => [
+      role, (slots.R1 as Record<Role, number>)[role]
+        + (slots.R2 as Record<Role, number>)[role]
+        + (slots.R3 as Record<Role, number>)[role],
+    ])) as Record<Role, number>,
+  }
+  return { blue_games: blueGames, red_games: redGames, slots, slot_games: slotGames,
+    pick_order: pickOrder, pick_order_games: pickOrderGames, late_hold: lateHold, early_hold: earlyHold }
+}
+
+function makeMatrix(blueGames: number, redGames: number): DraftSlotRoleMatrix {
+  const g1BlueGames = Math.ceil(blueGames * 0.58)
+  const g1RedGames = Math.ceil(redGames * 0.58)
+  const g1_2 = makeSlotCounts(g1BlueGames, g1RedGames, 0)
+  const g3Plus = makeSlotCounts(blueGames - g1BlueGames, redGames - g1RedGames, 2)
+  const addCounts = (left: DraftSlotRoleCounts, right: DraftSlotRoleCounts): DraftSlotRoleCounts => ({
+    blue_games: left.blue_games + right.blue_games,
+    red_games: left.red_games + right.red_games,
+    slots: Object.fromEntries(Object.keys(left.slots).map((slot) => [
+      slot,
+      Object.fromEntries(roles.map((role) => [role, left.slots[slot][role] + right.slots[slot][role]])),
+    ])) as DraftSlotRoleCounts['slots'],
+    slot_games: Object.fromEntries(Object.keys(left.slot_games).map((slot) => [
+      slot, left.slot_games[slot] + right.slot_games[slot],
+    ])),
+    pick_order: Object.fromEntries(Object.keys(left.pick_order).map((pick) => [
+      pick,
+      Object.fromEntries(roles.map((role) => [role, left.pick_order[pick][role] + right.pick_order[pick][role]])),
+    ])) as DraftSlotRoleCounts['pick_order'],
+    pick_order_games: Object.fromEntries(Object.keys(left.pick_order_games).map((pick) => [
+      pick, left.pick_order_games[pick] + right.pick_order_games[pick],
+    ])),
+    early_hold: {
+      Blue: Object.fromEntries(roles.map((role) => [role, (left.early_hold?.Blue[role] ?? 0) + (right.early_hold?.Blue[role] ?? 0)])) as Record<Role, number>,
+      Red: Object.fromEntries(roles.map((role) => [role, (left.early_hold?.Red[role] ?? 0) + (right.early_hold?.Red[role] ?? 0)])) as Record<Role, number>,
+    },
+    late_hold: {
+      Blue: Object.fromEntries(roles.map((role) => [role, left.late_hold.Blue[role] + right.late_hold.Blue[role]])) as Record<Role, number>,
+      Red: Object.fromEntries(roles.map((role) => [role, left.late_hold.Red[role] + right.late_hold.Red[role]])) as Record<Role, number>,
+    },
+  })
+  return {
+    ...addCounts(g1_2, g3Plus),
+    game_number_buckets: { all_games: addCounts(g1_2, g3Plus), g1_2, g3_plus: g3Plus },
+  }
+}
+
+function makeMatchupRecord(games: number, wins: number) {
+  const blueGames = Math.ceil(games / 2)
+  const redGames = games - blueGames
+  const blueWins = Math.min(blueGames, Math.round(wins * blueGames / Math.max(1, games)))
+  const redWins = Math.min(redGames, wins - blueWins)
+  const adjustedBlueWins = wins - redWins
+  return {
+    overall: { games, wins },
+    sides: {
+      Blue: { games: blueGames, wins: adjustedBlueWins },
+      Red: { games: redGames, wins: redWins },
+    },
+  }
+}
 
 const champions: Champion[] = championNames.map((name, index) => {
   const picks2025 = 60 + (index % 5) * 10
   const picks2026 = 30 + (index % 4) * 10
   const picks = picks2025 + picks2026
   const wins = Math.round(picks * (0.45 + (index % 4) * 0.02))
+  const championRole = roles[index % roles.length] as Role
+  const wins2026 = Math.round(picks2026 * (0.45 + (index % 4) * 0.02))
   return {
     key: `demo-champion-${String(index + 1).padStart(2, '0')}`,
     id: `DemoChampion${String(index + 1).padStart(2, '0')}`,
@@ -25,6 +161,10 @@ const champions: Champion[] = championNames.map((name, index) => {
     picksByYear: { '2025': picks2025, '2026': picks2026 },
     pickWinrate: wins / picks,
     pickWinCounts: { wins, picks },
+    roleSplits: {
+      all: roleStatsFor(championRole, picks, wins),
+      y2026: roleStatsFor(championRole, picks2026, wins2026),
+    },
   }
 })
 
@@ -37,12 +177,40 @@ const teamNames = [
 const teams: Team[] = teamNames.map((name, index) => {
   const games2025 = 30 + index * 4
   const games2026 = 10 + index * 2
+  const totalGames = games2025 + games2026
+  const totalWins = 38 + index * 4
+  const wins2026 = Math.round(totalWins * games2026 / totalGames)
+  const wins2025 = totalWins - wins2026
   return {
     id: `demo-team-${String(index + 1).padStart(2, '0')}`,
     name,
     gamesPlayed: games2025 + games2026,
     gamesPlayedByYear: { '2025': games2025, '2026': games2026 },
     winsBySide: { Blue: 20 + index * 2, Red: 18 + index * 2 },
+    matchupRecord: {
+      all: makeMatchupRecord(totalGames, wins2025 + wins2026),
+      y2026: makeMatchupRecord(games2026, wins2026),
+    },
+    rolePools: Object.fromEntries((['all', 'y2026'] as YearSlice[]).map((slice) => [
+      slice,
+      Object.fromEntries(roles.map((role) => [role, Object.fromEntries(
+        [0, 1, 2].map((offset) => {
+          const champion = champions[(index * 3 + offset) % champions.length]
+          const championRole = champion.allowedRoles[0]
+          const count = (slice === 'all' ? 8 : 3) + ((index + offset) % 4)
+          return [champion.key, championRole === role ? {
+            games: count,
+            wins: Math.round(count * 0.5),
+            blue_games: Math.ceil(count / 2),
+            red_games: Math.floor(count / 2),
+          } : undefined]
+        }).filter((entry): entry is [string, { games: number; wins: number; blue_games: number; red_games: number }] => entry[1] !== undefined),
+      )])),
+    ])) as NonNullable<Team['rolePools']>,
+    draftSlotRoleMatrix: {
+      all: makeMatrix(Math.ceil((games2025 + games2026) / 2), Math.floor((games2025 + games2026) / 2)),
+      y2026: makeMatrix(Math.ceil(games2026 / 2), Math.floor(games2026 / 2)),
+    },
     topPickedChampions: [0, 1, 2].map((offset) => {
       const champion = champions[(index * 3 + offset) % champions.length]
       return { key: champion.key, name: champion.name, picks: 20 + ((index + offset) % 4) * 5 }
@@ -63,4 +231,12 @@ export const demoData: SliceData = parseSliceData(champions, teams, {
   redWinrate: redWins / games,
   gamesByYear: { '2025': 120, '2026': 80 },
   seriesByFormat: { Bo1: 60, Bo3: 30, Bo5: 10 },
+  slice2: {
+    teamGames: games * 2,
+    teamGamesByYear: { '2025': 240, '2026': 160 },
+    priorDisagreements: 75,
+    assignments: games * 10,
+    priorDisagreementRate: 75 / (games * 10),
+    deltaConfidence: { min: 0.05, p25: 0.7, p50: 1.4, p75: 2.1, p90: 3.2, p95: 4.1, max: 6.7 },
+  },
 })

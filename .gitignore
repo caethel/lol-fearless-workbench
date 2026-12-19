@@ -3,6 +3,8 @@
 *.jsonl
 data/raw/
 web/public/data/*.json
+etl/.cache/
+etl/slice2_spotcheck.md
 
 # Local clutter
 .DS_Store

@@ -1,4 +1,5 @@
 # LoL Fearless Draft Workbench
+For architecture, data-audit caveats, LICENSE.md rules, Patch 26.1 exclusions, HCI visual grammar, and roadmap scope, read `docs/PROJECT_SPEC.md` before planning non-trivial changes.
 
 ## External Data & Organizer Docs (Read First)
 Before writing any code that parses GRID esports data, read:
