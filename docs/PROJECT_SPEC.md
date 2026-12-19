@@ -28,9 +28,9 @@ Once core draft management and scouting workflows (through Slice 4\) achieve ope
 | :---- | :---- | :---- |
 | **Modular Fearless Draft Organizer** | Slice 1 | G1–G5 shrinking champion pools; team-axis horizontal layout; role-grouped lockout icons; complete side and pick-order decoupling. |
 | **Draft Tendency Analysis & Opponent Pools** | Slices 2–3 | Role-split champion pools; shrunk pro-weighted Blindability metrics; BP1/BP2 bans made vs. faced; most-played tactical duos; draft-slot × role matrix; empirical response patterns. |
-| **Supporting Macro Context** | Slice 5 | Interactive SVG Rift heatmap; 3-lane proximity % paired with GD@15 and CSD@15; Ahead / Even / Behind objective probabilities (Atakhan excluded); tactical playstyle tags. |
+| **Supporting Macro Context** | Slice 5 + Objective Odds (completed) | Post-playtest SVG Rift heatmap; 3-lane proximity % paired with GD@15 and CSD@15; completed Ahead / Even / Behind objective probabilities (Atakhan excluded); tactical playstyle tags. |
 | **Data-Backed Counter-Strategies** | Slice 4 | Top threats and bans rendered as explicit, auditable "If/Then" coaching sentences with sample sizes (e.g., "If Sejuani is banned, ... (n=18)"). |
-| **Live Draft Winrate Impact** | Slice 6 | Real-time headline win-rate badge accompanied by pick-by-pick delta values (e.g., Blue 54.2% · \+2.1 pp) alongside a dynamic Scaling Power Curve. |
+| **Live Draft Decision Support** | Slice 3.5 + Live Team Balance | Board-native turn cues, open-role context, historical replies, and an additive early-lead / late-conversion baseline; the standalone Scaling Power Curve is deferred. |
 | **Judge Q2: Fearless Strategic Shift** | Slice 4 | Side-by-side G1–G2 vs. G3–G5 Fearless Depth Shift comparative table (comfort staples vs. fallback depth and unburned multi-role flex picks). |
 
 # **3\. Legal, Data Licensing & IP Compliance (Hard Guardrails)**
@@ -119,19 +119,27 @@ Once core draft management and scouting workflows (through Slice 4\) achieve ope
 | Visual Channel | Assigned Dimension | Systematic Encoding Rules |
 | :---- | :---- | :---- |
 | **Color (Hue)** | Team / Side Identity | **Cyan (`#06B6D4` / `#0891B2`)** \= Blue Side.**Coral (`#F43F5E` / `#E11D48`)** \= Red Side.**Neutral Slate (`#64748B`)** \= System elements and Fearless lockouts. Team hues are never repurposed for phase state. |
-| **Shape & Treatment** | Action Classification | **Bans** \= Compact, muted horizontal chips marked with ⊘.**Picks** \= Prominent vertical hero cards with role markers.**Fearless Locks** \= Desaturated circular portrait icons. |
+| **Shape & Treatment** | Action Classification | **Bans** \= Compact square, desaturated portrait tokens with a red edge and slash.**Picks** \= Prominent vertical hero cards with role markers.**Fearless Locks** \= Desaturated circular portrait icons. |
 | **Border & Fill** | Interactivity State | **Solid Fill** \= Read-only information pills (e.g., `BLUE TO BAN`, `Bo5`).**Crisp Border \+ Hover** \= Interactive buttons and selectable cards.**Luminescent Pulse** \= Reserved exclusively for the single active draft turn slot. |
 | **Horizontal Axis** | Side Orientation | **Left Column** \= Blue Side (3+2 ban rows stacked above B1–B5).**Right Column** \= Red Side (3+2 ban rows stacked above R1–R5). |
-| **Top Ribbon** | Draft Chronology | 20-step pick/ban chronological tracker spanning Phase 1 to Phase 2, auto-reversing when Red possesses first pick. |
+| **Board-Native Turn State** | Draft Chronology | Active slots, phase groupings, and quiet step numbers communicate the current action directly on the board; never infer First Pick from Blue/Red side. |
 
 ## **6.3 Cockpit Layout & Anti-Black-Box Display Pattern**
 
-* **Desktop Spatial Ratio (≥ 1024px):** Left \~68% allocated to the Pick/Ban Stage and collapsible Analytics Panel; Right \~32% dedicated entirely to the searchable Champion Selector with active turn headers (`BANNING · ...` / `PICKING · ...`) and role filters.  
+* **Desktop Spatial Ratio (≥ 1024px):** Left \~68% allocated to the Pick/Ban Stage and always-expanded Draft Analytics; Right \~32% dedicated to the searchable Champion Selector with active turn headers (`BANNING · ...` / `PICKING · ...`) and role filters.
 * **Fearless Lockout Strip:** Displays role-categorized circular champion portraits (`TOP:`, `JGL:`, `MID:`, `BOT:`, `SUP:`). Hover interactions reveal a metadata tooltip detailing Champion Name, Locked Game, and Historical Flex Distribution.  
 * **The 3-Part Anti-Black-Box UI Presentation Standard:**  
   1. *Primary Metric:* Objective fact with an explicit sample count (e.g., *"Orianna \+ Nocturne paired in 7/12 G1–G2 matches; 5–2 record"*).  
   2. *Environmental Baseline:* Contextual baseline directly adjacent (e.g., *"Blue winrate: 52.7% · Available MID pool: 2 tier-1 picks"*).  
   3. *Sortable Lens:* Heuristic metric with an expandable *"Show math inputs"* tray; visual opacity scales via min(1, n / n\_full).
+
+## **6.4 Planned Slice 3.5 — Board-Native Draft Flow & Live Context Strip**
+
+* **Turn state lives on the board:** Remove the static draft-order banner. Give the active slot a team-colored glow and subtle lift with inline `BAN` / `PICK`; group simultaneous `P2/P3`, `P4/P5`, and `P8/P9` picks with a shared bracket, emphasizing the current click target. Separate `BP1 | BP2` and `Pick Phase 1 (1–3) | Pick Phase 2 (4–5)`, use muted step numbers (`1`, `2–3`, `4–5`, `6`, `7`, `8–9`, `10`), show completed portraits, and dim future slots.
+* **Picker and bans:** Mirror the active action in a matching team-tinted `Pick for Blue` / `Ban for Red` header and CTA. Render bans as square, desaturated Data Dragon portraits with monogram fallback, red edge and slim slash; expose full champion and phase in tooltip / accessible name. An optional board-header InfoTip may show the full sequence.
+* **Live Context Strip (above the fold):** Place it between board and picker; derive `First Pick` / `Second Pick` from the active slot, never Blue/Red identity. Keep each state to 3–4 items: `B1–B6` top enemy BP1 pick/ban targets excluding banned and Fearless-locked champs; `B7–B10` enemy open-role badge and BP2 pick/ban tendencies filtered to unfilled enemy roles, plus duo completions; `P1` top open Blindability picks across unfilled roles and common-P1 note; after enemy locks (`P2/P3`, `P4/P5`, `P6`, `P8/P9`, `P10`), top three replies (`+lift`, `n/N`) beside 2–3 best open blinds, narrowing to one focus on the second slot of a double rotation; `P7` open picks for remaining roles plus unresolved enemy lane matchups, using `This Role Only` when that enemy lane is revealed. Slice 4 may add ban values.
+* **Hover override and end state:** Hovering any champion temporarily shows `If you lock [X]`: pick turns show top enemy answers with `+lift` and open vs. banned / locked status, Blindability delta and a ghost balance preview; ban turns show enemy pick/ban frequency and (once available) Fearless value. At 10/10 picks, show Blue vs. Red Live Team Balance, enemy Fight Tendency, and a `+10 champs added to Fearless pool` preview. Pin a compact Enemy Fight Tendency chip at the far right throughout; clicking it reveals raw counts and rates.
+* **Analytics sync:** Blindability dims or hides banned, Fearless-locked and already-filled-role picks, with `Show unavailable`; track the hovered pick. Response Patterns use a pill toggle `This Role Only | All Replies`; default to `This Role Only` (same role later, not necessarily next turn), with `MID` default and clickable `MID ↔ JGL` flex switch. Its denominator `N` is games where `X` was locked in role `R` before the enemy locked role `R`. `All Replies` has role pills and shows the top three picks on the next opposing pick turn (`P1→P2/P3`, `P2/P3→P4/P5`, `P4/P5→P6`, `P7→P8/P9`, `P8/P9→P10`); `N` is games the opponent faced `X` before a non-final reply turn. Skip `P6→P7` with the explicit message *"Ban Phase 2 next — no immediate pick reply"*. An InfoTip notes that delayed P7–P10 same-role replies mix lane counters with BP2 / team-comp needs.
 
 # **7\. Pro-Coaching Metrics & Transparent Feature Additions**
 
@@ -140,8 +148,10 @@ Once core draft management and scouting workflows (through Slice 4\) achieve ope
 | **Ban Phase Allocations (BP1 vs. BP2)** | Slices 3–4 | 4 discrete frequency lists detailing Bans Made vs. Bans Faced across Phase 1 and Phase 2\. Separates macro meta bans from reactive phase pinches. |
 | **Core Tactical Duos** | Slices 3–4 | Historical games played and raw W–L records for Mid+Jungle and Bot+Support pairs to expose proven baseline synergy. |
 | **Draft-Slot × Role Matrix** | Slices 2–3 | Frequency distribution mapping role reveals to draft positions (e.g., rate of holding R5 or B4–B5 for counter-picks). |
-| **Empirical Response Tendencies** | Slices 3–4 | Direct historical frequency distribution of opponent counter-selections following a specific champion lock, free of hidden model weighting. |
-| **Fearless Depth Shift (G1–G2 vs. G3–G5)** | Slice 4 | Comparative matrix contrasting early-series comfort champions against deep-series fallback selections and unburned flex threats. |
+| **Empirical Response Tendencies** | Slices 3–3.5 | Same-role later replies or next opposing-turn replies with raw `n/N`, league reply baseline, and `lift`; distinguish response modes and their denominators. |
+| **Fight Tendency** | Pre-playtest | Team-level early/late, behind, and ahead fight rates with exposure, sample floors, and year-specific league baselines; no regional splits. |
+| **Additive Live Team Balance** | Pre-playtest | Draft-summed early-board lead and late conversion bars, deterministic comp checks, and a separately gated high-sample duo callout. |
+| **Fearless Depth Shift (G1–G2 vs. G3–G5)** | Slice 4 | Comparative matrix contrasting early-series comfort champions against deep-series fallback selections and unburned flex threats, with pool and format context. |
 | **Early Proximity % & GD@15 / CSD@15** | Slice 5 | 2,000-unit spatial proximity hovering rates for Jungle/Support paired directly with 15-minute lane gold and CS differentials. |
 | **Exploratory Metrics** | Slice 5 (ETL Check) | Positional forward-line %, gold/damage conversion efficiency, isolated solo kills, and coordinate ward maps. |
 
@@ -190,7 +200,29 @@ All win-rate modeling utilizes side-adjusted residuals to prevent raw side imbal
 * Implementation centers each pair on expected champion strength: `e_delta = delta_eb(c, r) - delta_eb(e, r)` and `excess_delta = n_pair / (n_pair + m_pair) * (raw_pair_delta - e_delta)`. Only negative excess contributes to `Downside`; observed pairs use `n_pair >= 1` with no additional game floor.
 * The workbench intentionally uses expected-delta-centered pair excess, Empirical Bayes shrinkage, and one-sided downside rather than a SoloQ variance-based Method of Moments. With 1,697 pro games rather than hundreds of thousands of SoloQ games, this separates winrate from matchup risk instead of measuring pure spread.
 
+## **Slice 3.5 — Response Lift & Live Cockpit Context**
+
+* For response `Y` after champion `X`, show the raw conditional rate and league reply baseline; `lift = P(Y | X) − P(Y)`. Keep response count `n`, eligible-opportunity denominator `N`, and baseline sample explicit for each year slice and response mode.
+* **Slice 3 Math Audit (gate before Slice 3.5):** Confirm duo `S(A, B)` shrinks `raw_duo_delta − (delta_A + delta_B)` toward zero, not raw duo delta first. For Blindability `q(e)`, report enemy-pool coverage and check whether unobserved pairs are incorrectly padding downside with zeros. Add the reply baseline and `lift` above. Future audit option: shrink low-coverage Blindability downside toward the role average rather than `0%`.
+
+## **Fight Tendency — Planned Pre-Playtest**
+
+* Place the primary view in Setup & Scouting, with Blue and Red teams side-by-side under the global year filter; pin a compact one-line Enemy chip in the Draft Cockpit. Reuse the timestamped `netWorth` / event-feed pattern from `build_objectives.py` in one ETL pass; do not make region-level splits. Compare every team to the league average in its selected year slice.
+* Cluster kills within 15-second windows as one fight, so one 5v5 ace is one engagement. Show early (`pre-15`) and late (`post-15`) fights per 10 minutes exposed; separately show fight rate and kill share while behind (`< −1,000g`) or ahead (`> +1,000g`). Labels such as *Disciplined Staller*, *Selective Flipper*, *Desperation Flipper*, *Clean Closer*, and *Throw-Prone / Over-Forcer* are descriptive, not skill scores.
+* Normalize by minutes spent in each state; target a minimum exposure of 20 minutes per cell and fade / mark smaller samples `Insufficient sample`. Maintain separate 2026-only and all-years baselines because Patch 26.1 changed spawn and Baron timing. InfoTip caveat: this reflects both teams' pace and draft identity, not isolated roster skill.
+
+## **Live Team Balance — Planned Pre-Playtest**
+
+* Replace individual champion `3×3` scaling headlines with two draft-summed bars for `You` vs. `Enemy`, recalculated at each state (`1v2`, `3v2`, `4v5`, `5v5`): `Early Lead Built = P_state@15m − 50%`; `Late Conversion = actual_win − P_state@15m`. The first state model uses gold, XP (if available), drake and turret differentials, and Baron state; it is not `GD@15` alone.
+* Fit champion-agnostic state logistic baselines separately for 2025 and 2026, then joint Ridge models across all ten champion-role slots for both targets (`odds@15m − 50%`, `actual_win − odds@15m`). Sum locked-slot effects; unfilled roles contribute the role average (`0%`). Ridge shrinks thin-sample champion effects and avoids double-counting common pairings.
+* Always show lock counts and open roles (e.g., `3/5 vs 2/5 locked · open slots = avg`, plus enemy open-role names), a one-line status, hover ghost deltas, and an expandable locked-pick breakdown. Label the model `Additive Draft Baseline (excludes synergies & comp shape)`; never imply an exact peak minute or crossover. Ending-time buckets are not causal scaling (survivorship / collider bias); if ever shown, label them descriptive `Game-Length Profile` only.
+* Put deterministic, zero-variance Comp Check chips beside the bars, driven by a static champion-tag table (`damage type`, `frontline`, `engage`, `peel/disengage`, `waveclear`) for flags such as `3+ AD`, `No Frontline`, `Low Engage`, and `Short Range`; update on lock / hover. Separately surface existing Slice 3 excess-delta duo synergy only for locked `BOT+SUP` / `JGL+MID` pairs with a strict target floor of `n ≥ 15–20`; otherwise remain silent.
+* **Interactions / v2:** Additive Ridge omits kit synergies and hard comp cliffs and partly absorbs common pro pairings into single-champion weights. With about 1,697 pro games, pairwise and cross-team interaction matrices (16,000+ parameters) would overfit; a later version may learn interaction priors from large SoloQ samples / strategic archetypes while calibrating patch power on pro data.
+
 ## **Slice 4 — Fearless Strategy Core (Save / Burn / Ban & Pick Order)**
+
+* **Planned guardrails:** Anchor `Save / Burn / Ban` cost to marginal replacement value, `V(c) − V(next best unlocked champion in role)`, not raw `V(c)`. Set `λ_g = 0` in elimination games to disable future-game hoarding; once series history exists, calculate ban rate as `bans ÷ eligible unlocked games`.
+* Treat `G1–G2` versus `G3+` depth shift as selection-biased (sweeps have no G3+); stratify by unlocked pool and Bo3 / Bo5, with visible `n` floors. If/Then counters require a hard minimum `n`, a shrunk impact delta, and inline raw `W–L`.
 
 * Current-game selection value (expressed in percentage points):
 
@@ -214,9 +246,9 @@ All win-rate modeling utilizes side-adjusted residuals to prevent raw side imbal
 
 \$\$\\Delta\_{\\text{order}} \= (V(P\_1) \- V(P\_2, P\_3)) \+ (V(P\_4, P\_5) \- V(P\_6)) \- \\Delta\_{\\text{counter}}(P\_{10})\$\$
 
-## **Slice 5 — Objective Odds, Playstyle Tags & Jungler Heatmap**
+## **Slice 5 — Post-Playtest Macro Context (Objective Odds Completed)**
 
-* Strategic objective conversion probability partitioned across netWorth differentials:
+* Completed Objective Odds: strategic conversion probability partitioned across `netWorth` differentials:
 
 \$\$P(\\text{Win} \\mid o, b) \= \\frac{W(o, b)}{n(o, b)}, \\quad b \\in {\\text{Ahead: } \\Delta G\_o \> \\tau, \\text{ Even: } \|\\Delta G\_o\| \\le \\tau, \\text{ Behind: } \\Delta G\_o \< \-\\tau}\$\$
 
@@ -228,7 +260,9 @@ All win-rate modeling utilizes side-adjusted residuals to prevent raw side imbal
 
 \$\$f(x, y) \= \\frac{1}{N h^2} \\sum\_{i=1}^N \\frac{1}{2\\pi} \\cdot \\exp\\left(-\\frac{\|(x, y) \- (x\_i, y\_i)\|^2}{2h^2}\\right)\$\$
 
-## **Slice 6 — Scaling Power Curves & Live Winrate Impact**
+## **Slice 6 — Placeholder Superseded by Live Team Balance**
+
+* The standalone Scaling Power Curve is deferred and not a roadmap deliverable. Use **Live Team Balance — Planned Pre-Playtest** for the additive model; the legacy equations below are retained only as historical design notes, not an implementation specification.
 
 * Regularized multi-snapshot logistic regression across timestamps \$t \\in {10, 15, 20, 25, 30, 35}\\text{m}\$:
 
@@ -251,83 +285,36 @@ All win-rate modeling utilizes side-adjusted residuals to prevent raw side imbal
 
 \$\$\\text{sim}(c\_1, c\_2) \= \\frac{v\_{c1} \\cdot v\_{c2}}{\|v\_{c1}\|*2 \\cdot \|v*{c2}\|\_2}\$\$
 
-# **9\. Current Implementation Status (Slice 1 First Draft — Dec 19, 2026\)**
+# **9\. Implementation Status & Scope (Dec 19, 2026\)**
 
-## **Completed Artifacts & Validated Components**
+## **Completed — Slices 1–3 + Objective Odds**
 
-* `etl/build_slice1.py`: Functional zstd decompressor, session isolator, rollback resolution parser, champion key normalizer, match clock validator, and JSON serialization pipeline (`champions.json`, `teams.json`, `meta_summary.json`).  
-* `data/champion_roles.json`: Initial mapping generated across 154 champions.  
-* Verification Suite: 5/5 passing unit tests under `pytest`; complete `requirements.txt`; verified `.gitignore` rules shielding proprietary datasets.  
-* Frontend Foundation (`web/`): Core drafting UI in `App.tsx`, `App.css`, `components/ChampionPortrait.tsx`, and `lib/championIcons.ts`. Production builds, ESLint verification, and git diff checks passing cleanly.  
-* Operational Verification: Full drafting flow functional across Bo1, Bo3, and Bo5 formats; turn-order reversals operational; Game 1 picks cascade into Game 2 Fearless lockout pools while bans reset.
+* Draft workflow, role inference, opponent scouting, BP1/BP2 tendencies, duos, expected-delta Blindability, response patterns, and Objective Odds are implemented. The global year filter and synthetic demo fallback remain part of the shipped workflow.
+* Slice 3 closeout is still pending browser QA, the math audit listed above, and commit. Do not treat Slice 3.5, Fight Tendency, Live Team Balance, or Slice 4 as completed.
 
-```
-~/hackathon/lol-fearless-workbench/
-├── data/
-│   └── champion_roles.json
-├── etl/
-│   ├── build_slice1.py
-│   └── tests/
-├── web/
-│   ├── src/
-│   │   ├── components/
-│   │   │   └── ChampionPortrait.tsx
-│   │   ├── lib/
-│   │   │   └── championIcons.ts
-│   │   ├── App.tsx
-│   │   ├── App.css
-│   │   └── demoData.ts
-│   ├── package.json
-│   └── vite.config.ts
-└── README.md
-```
+## **Planned — Pre-Playtest & Post-Playtest**
 
-## **Immediate Tasks to Close Slice 1**
-
-1. **Role Dictionary Updates:** Add `"Locke": ["MID"]` (released June 24, 2026, Patch 26.13) and `"Zaahen": ["TOP", "JGL"]` (released Nov 2025\) to `data/champion_roles.json`; verify flex tags for Mel, Yunara, Ambessa, and Aurora.  
-2. **Demo Fallback & Importer:** Complete `web/src/demoData.ts` synthetic data structures and wire the client-side bundle importer into the Setup tab.  
-3. **Viewport QA:** Validate multi-column drafting layouts on wide displays (≥ 1596px).  
-4. **Git Staging & Deployment:** Stage tracked application code, verify data exclusions, commit, and deploy to Vercel.
+* **Pre-playtest:** Close Slice 3; deliver Slice 3.5 Live Cockpit UX, Fight Tendency + Live Team Balance, then Slice 4 Fearless Lookahead. Only after these gates, run Diamond+ playtests.
+* **Post-playtest:** Slice 5 Rift heatmap, Jungle Proximity %, `GD@15` / `CSD@15`, followed by the `App.css` architecture pass and playtest fixes. The old standalone Slice 6 Scaling Power Curve is not a roadmap deliverable; see Live Team Balance above.
 
 # **10\. Prioritized Roadmap & Scope Discipline (→ Jan 12, 2027\)**
 
-```
-[Dec 19] Slice 1 Closeout ────────────────────────┐
-                                                  │
-[Dec 24] Slice 2: Role Inference & Matrix ────────┼── Phase 1: Core Foundation
-                                                  │
-[Dec 30] Slice 3: Blindability & Opponent Pools ──┘
-                                                  │
-[Jan 04] Slice 4: Fearless Core & If/Then Rules ──┼── Milestone: Diamond+ Playtest
-                                                  │
-[Jan 06] Maintenance: CSS Architecture Cleanup ───┴── Technical Health Check
-                                                  │
-[Jan 08] Slice 5: Jungle Heatmap & Proximity ─────┼── Phase 2: Macro Visuals
-                                                  │
-[Jan 10] Slice 6: Scaling Curves & Live Winrate ──┘
-                                                  │
-[Jan 11] Slice 7 (Stretch): Embeddings ───────────┴── Buffer & Final Submission
-```
+The order below is the pre-playtest gate: live draft decision support comes before Diamond+ validation. Items are planned unless explicitly marked completed.
 
 ## **Execution Phases**
 
-* **Phase 1: Analytical Engine (Target: Jan 04, 2027\)**  
-  * Complete Slice 1 deployment and validation.  
-  * *Slice 2:* Implement the 120-permutation role inference engine, draft-slot × role matrix, role-split statistics, and assignable role-override controls.  
-  * *Slice 3:* Implement recency filtering (`2026 Only` toggle), pro-weighted Blindability scatter matrices, BP1/BP2 Ban distributions, and Duo synergy tables.  
-  * *Slice 4:* Deliver Save/Burn/Ban recommendations, Fearless depth comparison models, and If/Then coaching logic. Execute high-elo playtesting.  
-* **Architecture Maintenance Checkpoint (Jan 05 – Jan 06, 2027\)**  
-  * Refactor monolithic `App.css` styles into modular component definitions before introducing spatial canvas elements.  
-* **Phase 2: High-Impact Visualizations (Target: Jan 10, 2027\)**  
-  * *Slice 5:* Render the SVG Rift Jungler Density Heatmap (defaulted to 2026 coordinates), lane proximity percentages alongside GD@15/CSD@15, and state-based objective conversion tables.  
-  * *Slice 6:* Deploy temporal Scaling Power Curves (10–35m) with confidence bands and live draft winrate deltas.  
-* **Phase 3: Final Polish & Stretch Delivery (Target: Jan 11–12, 2027\)**  
-  * Optional development of Slice 7 champion similarity embeddings; freeze codebase; finalize submission media.
+1. **Completed — Slice 1–3 + Objective Odds.** Slice 3 closeout remains gated on browser QA, the math audit, and commit.
+2. **Pre-playtest — Slice 3.5: Live Cockpit UX.** Cache-only ETL if required; board-native turn flow, Live Context Strip, and role-aware response patterns.
+3. **Pre-playtest — Fight Tendency + Live Team Balance.** One timestamped ETL pass reusing the `build_objectives.py` `netWorth` / event-feed pattern.
+4. **Pre-playtest — Slice 4: Fearless Lookahead.** `Save / Burn / Ban`, depth shift, `If/Then`, and `λ_g = 0` in elimination games; integrate into the Live Context Strip.
+5. **Gate — Diamond+ Playtests.** Begin only after the above pre-playtest work is ready.
+6. **Post-playtest — Slice 5.** Rift SVG heatmap, Jungle Proximity %, `GD@15` / `CSD@15`.
+7. **Polish & Cleanup.** `web/src/App.css` pass and playtest fixes. The standalone Slice 6 Scaling Power Curve placeholder is replaced by the Live Team Balance cross-reference above.
 
 # **11\. Diamond+ User Study Protocol, Interview & Scorecard**
 
 Run as a 35–40 minute moderated session with 3–5 high-elo (Diamond+) testers or amateur/collegiate coaches using concurrent think-aloud: "Narrate what you're looking at and expecting before you click; I won't guide you unless you're completely stuck." Avoid naming specific button labels when reading tasks aloud so you test discoverability rather than instruction-following.  
-Best executed immediately after Slice 4 lands (scouting tables, 2026 Only toggle, and If/Then coaching callouts live). For earlier Slice 1 testing, use the fallback prompt noted inside Task 1\.
+Run only after the pre-playtest roadmap gates are ready, including Slice 4 and its `If/Then` callouts.
 
 ## **11.1 Session Timeline & Metrics to Log**
 
@@ -345,7 +332,6 @@ Best executed immediately after Slice 4 lands (scouting tables, 2026 Only toggle
 
 5. **What it tests:** Side vs. pick-order mental model (decoupling Red Side from 2nd Pick), discovering Swap Sides and the Bo5 Series Preview, spotting the 2026 Only vs. All toggle before reading stats, and checking raw n/N counts and baselines rather than trusting raw percentages blindly.  
 6. **What to observe:** Do they accidentally leave Fnatic picking first? Do they notice Fnatic's smaller 2026 sample size (38 games in 2026 vs. 78 in 2025\) unprompted?  
-7. **Slice 1-only fallback:** Replace the second half with "Explain which team gets R1 vs. B1–B2, and what the baseline side edge means for this prep."
 
 ### **Task 2 · Live Draft Execution Under Light Pressure (Operational Mode · \~8 min)**
 
@@ -353,7 +339,7 @@ Best executed immediately after Slice 4 lands (scouting tables, 2026 Only toggle
 *"Now run Game 1 live with me acting as the enemy coach. I'll call out Fnatic's picks and bans as we go—aim to lock each action within \~25 seconds so it feels like draft comms. Halfway through Pick Phase 2, I'll interrupt you with a quick correction. When we finish all 20 slots, record Blue Side winning Game 1."*
 
 8. **Scripted interruption (right after they lock Pick 7 or Pick 8):** "Actually wait—my bad, we misclicked that last champion. Undo just that one and swap it to \[different unbanned champion\]."  
-9. **What it tests:** Team-axis scanning (Blue left / Red right), ban vs. pick signifiers under time pressure, draft-order ribbon legibility when Red picks first, Undo vs. Reset Game separation, and error recovery before recording the winner.  
+9. **What it tests:** Team-axis scanning (Blue left / Red right), ban vs. pick signifiers under time pressure, board-native active-turn cues when Red picks first, Undo vs. Reset Game separation, and error recovery before recording the winner.
 10. **What to observe:** Any hesitation between banning vs. picking? Did they check the mode banner or look straight at the champion list? Did they misclick Reset Game or pause noticeably before committing Won G1?
 
 ### **Task 3 · Fearless Game 3 Pivot & Evidence Back-Check (Projection Mode · \~8–10 min)**
