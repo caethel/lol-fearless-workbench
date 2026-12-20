@@ -51,7 +51,9 @@ OUTPUT_PATH = OUTPUT_DIR / "team_profiles.json"
 CHECKPOINT_SECONDS = 15 * 60
 FIGHT_WINDOW_SECONDS = 15
 EXPOSURE_FLOOR_MINUTES = 20.0
-TAG_MARGIN = 1.15
+EARLY_LATE_MARGIN = 1.10
+STATE_RATE_MARGIN = 1.05
+STATE_KS_MARGIN_PP = 2.0
 LOGISTIC_L2 = 1.0
 RIDGE_ALPHA_GRID = (0.1, 1.0, 10.0, 100.0)
 FEATURES = ("gold_diff", "drake_diff", "turret_diff")
@@ -94,6 +96,114 @@ def exposure_cell(exposure_seconds: float, fights: int, team_kills: int = 0,
         "total_kills": total_kills,
         "kill_share_pct": 100.0 * team_kills / total_kills if total_kills else None,
     }
+
+
+def _safe_rate_ratio(rate: Any, league_rate: Any) -> float | None:
+    rate_value = finite_number(rate)
+    league_value = finite_number(league_rate)
+    if rate_value is None or league_value is None:
+        return None
+    if league_value <= 0:
+        return None
+    return rate_value / league_value
+
+
+def _league_state_kill_shares(profiles: dict[str, Any]) -> dict[str, float | None]:
+    averages = {}
+    for bucket in ("behind", "ahead"):
+        team_kills = 0.0
+        total_kills = 0.0
+        for profile in profiles.values():
+            cell = profile.get("buckets", {}).get(bucket, {})
+            team_value = finite_number(cell.get("team_kills"))
+            total_value = finite_number(cell.get("total_kills"))
+            if team_value is not None and total_value is not None:
+                team_kills += team_value
+                total_kills += total_value
+        averages[bucket] = 100.0 * team_kills / total_kills if total_kills > 0 else None
+    return averages
+
+
+def _tag_fight_profiles(league: dict[str, Any], profiles: dict[str, Any]) -> dict[str, float | None]:
+    league_kill_shares = _league_state_kill_shares(profiles)
+    for profile in profiles.values():
+        buckets = profile.get("buckets", {})
+        tags = {"early_late": None, "when_behind": None, "when_ahead": None}
+        pre = buckets.get("pre15", {})
+        post = buckets.get("post15", {})
+        if pre.get("insufficient_sample") or post.get("insufficient_sample"):
+            tags["early_late"] = "Insufficient exposure"
+        else:
+            pre_ratio = _safe_rate_ratio(pre.get("rate_per_10m"), league.get("pre15", {}).get("rate_per_10m"))
+            post_ratio = _safe_rate_ratio(post.get("rate_per_10m"), league.get("post15", {}).get("rate_per_10m"))
+            tilt = (pre_ratio / post_ratio if pre_ratio is not None and post_ratio not in (None, 0)
+                    else math.inf if pre_ratio is not None and pre_ratio > 0 and post_ratio == 0
+                    else None)
+            if tilt is None:
+                tags["early_late"] = "Near league avg"
+            elif tilt >= EARLY_LATE_MARGIN:
+                tags["early_late"] = "Early Fighter"
+            elif tilt <= 1.0 / EARLY_LATE_MARGIN:
+                tags["early_late"] = "Late Fighter"
+            else:
+                tags["early_late"] = "Balanced Pace"
+
+        for bucket in ("behind", "ahead"):
+            cell = buckets.get(bucket, {})
+            tag_key = f"when_{bucket}"
+            if cell.get("insufficient_sample"):
+                tags[tag_key] = "Insufficient exposure"
+                continue
+            rate_ratio = _safe_rate_ratio(cell.get("rate_per_10m"), league.get(bucket, {}).get("rate_per_10m"))
+            team_kill_share = finite_number(cell.get("kill_share_pct"))
+            league_kill_share = league_kill_shares[bucket]
+            ks_diff = team_kill_share - league_kill_share if team_kill_share is not None and league_kill_share is not None else None
+            if bucket == "behind":
+                if rate_ratio is not None and rate_ratio <= 1.0 / STATE_RATE_MARGIN:
+                    tags[tag_key] = ("Selective Flipper" if ks_diff is not None and ks_diff >= STATE_KS_MARGIN_PP
+                                     else "Disciplined Staller")
+                elif (rate_ratio is not None and rate_ratio >= STATE_RATE_MARGIN and ks_diff is not None
+                      and ks_diff <= -STATE_KS_MARGIN_PP):
+                    tags[tag_key] = "Desperation Flipper"
+                else:
+                    tags[tag_key] = "Near league avg"
+            elif (ks_diff is not None and ks_diff <= -STATE_KS_MARGIN_PP
+                  and ((rate_ratio is not None and rate_ratio >= STATE_RATE_MARGIN)
+                       or ks_diff <= -2.0 * STATE_KS_MARGIN_PP)):
+                tags[tag_key] = "Thrower"
+            elif ks_diff is not None and ks_diff >= STATE_KS_MARGIN_PP:
+                tags[tag_key] = "Clean Closer"
+            else:
+                tags[tag_key] = "Near league avg"
+        profile["tags"] = tags
+    return league_kill_shares
+
+
+def _refresh_cached_tags(result: dict[str, Any]) -> dict[str, Any]:
+    league_kill_shares = {}
+    for slice_name in ("all", "y2026"):
+        fight = result.get(slice_name, {}).get("fight_tendency", {})
+        league = fight.get("league_average")
+        profiles = fight.get("teams")
+        if isinstance(league, dict) and isinstance(profiles, dict):
+            league_kill_shares[slice_name] = _tag_fight_profiles(league, profiles)
+    metadata = result.setdefault("meta", {}).setdefault("fight_tendency", {})
+    metadata.update({
+        "early_late_margin": EARLY_LATE_MARGIN,
+        "state_rate_margin": STATE_RATE_MARGIN,
+        "state_ks_margin_pp": STATE_KS_MARGIN_PP,
+        "league_average_state_kill_share_pct": league_kill_shares,
+        "tag_normalization_note": (
+            "Tags compare each team's phase and gold-state rates with the same-slice league baselines; "
+            "state kill-share differences are percentage points from the same-state league average."
+        ),
+    })
+    metadata.pop("tag_margin", None)
+    metadata["all_tag_rule"] = (
+        "Early/Late uses the pre/post-15 team-to-league rate ratio tilt; Behind/Ahead use state fight-rate "
+        "ratios and kill-share percentage-point differences versus the same-slice state league average."
+    )
+    return result
 
 
 def decompose_target(blue_win: float, p_state: float) -> tuple[float, float]:
@@ -411,30 +521,6 @@ def _fight_aggregate(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[s
                 acc["exposure"][bucket], acc["fights"][bucket],
                 acc["team_kills"][bucket], acc["total_kills"][bucket],
             )
-        tags: dict[str, str | None] = {"early_late": None, "when_behind": None, "when_ahead": None}
-        early = cells["pre15"]["rate_per_10m"]
-        late = cells["post15"]["rate_per_10m"]
-        if early is not None and late is not None:
-            if max(early, late) <= 0:
-                tags["early_late"] = "No clear early/late lean"
-            elif early >= late * TAG_MARGIN:
-                tags["early_late"] = "Early Fighter"
-            elif late >= early * TAG_MARGIN:
-                tags["early_late"] = "Late Fighter"
-            else:
-                tags["early_late"] = "No clear early/late lean"
-        for bucket in ("behind", "ahead"):
-            rate = cells[bucket]["rate_per_10m"]
-            league_rate = league[bucket]["rate_per_10m"]
-            if rate is not None and league_rate is not None:
-                if league_rate == 0 and rate == 0:
-                    tags[f"when_{bucket}"] = f"Near league average {bucket}"
-                elif rate >= league_rate * TAG_MARGIN:
-                    tags[f"when_{bucket}"] = f"More active {bucket} than league"
-                elif rate <= league_rate / TAG_MARGIN:
-                    tags[f"when_{bucket}"] = f"Less active {bucket} than league"
-                else:
-                    tags[f"when_{bucket}"] = f"Near league average {bucket}"
         profiles[team_id] = {
             "name": names[team_id],
             "games": acc["games"],
@@ -443,7 +529,7 @@ def _fight_aggregate(rows: list[dict[str, Any]]) -> tuple[dict[str, Any], dict[s
             "minutes_behind": cells["behind"]["exposure_minutes"],
             "minutes_ahead": cells["ahead"]["exposure_minutes"],
             "buckets": cells,
-            "tags": tags,
+            "tags": {},
         }
     return league, profiles
 
@@ -727,7 +813,7 @@ def _build_output(rows: list[dict[str, Any]], draft_records: list[dict[str, Any]
     for name, selected in (("all", ridge_rows), ("y2026", [row for row in ridge_rows if row["year"] == "2026"])):
         balance_slices[name] = _ridge_slice(selected, alpha)
 
-    return {
+    result = {
         "meta": {
             "schema_version": 1,
             "checkpoint_seconds": CHECKPOINT_SECONDS,
@@ -761,9 +847,7 @@ def _build_output(rows: list[dict[str, Any]], draft_records: list[dict[str, Any]
                 "fight_window_semantics": "15-second rolling/chained kill windows; a cluster counts once per team.",
                 "gold_threshold": 1_000,
                 "exposure_floor_minutes": EXPOSURE_FLOOR_MINUTES,
-                "tag_margin": TAG_MARGIN,
                 "exposure_method": "Carry the last valid paired team netWorth snapshot until the next observed state; split intervals at 15:00.",
-                "all_tag_rule": "Early/Late Fighter compares the team's pre/post-15 fight rates; Behind/Ahead tags compare rate to the slice league average.",
             },
             "source_games": len(rows),
             "draft_cache_source_games": len(draft_records),
@@ -778,6 +862,7 @@ def _build_output(rows: list[dict[str, Any]], draft_records: list[dict[str, Any]
             "live_team_balance": {"logistic_by_year": logistic_metrics, **balance_slices["y2026"]},
         },
     }
+    return _refresh_cached_tags(result)
 
 
 def build_team_profiles(data_dir: Path = DATA_DIR, output_path: Path = OUTPUT_PATH,
@@ -799,7 +884,10 @@ def build_team_profiles(data_dir: Path = DATA_DIR, output_path: Path = OUTPUT_PA
             cached_output = None
         metadata = cached_output.get("meta") if isinstance(cached_output, dict) else None
         if isinstance(metadata, dict) and metadata.get("source_fingerprint") == fingerprint:
-            result = cached_output
+            result = _refresh_cached_tags(cached_output)
+            payload = (orjson.dumps(result, option=orjson.OPT_INDENT_2).decode("utf-8")
+                       if orjson is not None else json.dumps(result, ensure_ascii=False, indent=2))
+            output_path.write_text(payload + "\n", encoding="utf-8")
             _print_summary(result, len(rows), True, time.monotonic() - started, cache_path)
             return result
     if rows is None:
@@ -848,16 +936,26 @@ def _print_summary(result: dict[str, Any], game_count: int, cache_hit: bool,
         print(f"Fight {label}: pre15={rate('pre15')} post15={rate('post15')} "
               f"behind={rate('behind')} ({rates['behind']['teams_below_floor']} teams <20m) "
               f"ahead={rate('ahead')} ({rates['ahead']['teams_below_floor']} teams <20m)")
+        slice_name = "all" if key == "all" else "y2026"
+        state_shares = result["meta"]["fight_tendency"]["league_average_state_kill_share_pct"].get(slice_name, {})
+        pct = lambda value: f"{value:.2f}%" if value is not None else "n/a"
+        print(f"League kill share {label}: behind={pct(state_shares.get('behind'))} ahead={pct(state_shares.get('ahead'))}")
+        for axis in ("early_late", "when_behind", "when_ahead"):
+            counts = Counter(profile.get("tags", {}).get(axis) or "—" for profile in fight["teams"].values())
+            summary = ", ".join(f"{tag}={count}" for tag, count in sorted(counts.items()))
+            print(f"Tags {label} {axis}: {summary}")
     for team_name in ("100 Thieves", "Cloud9 Kia", "Dignitas"):
         matches = [(profile["name"], profile) for profile in result["all"]["fight_tendency"]["teams"].values()
                    if profile["name"].casefold() == team_name.casefold()]
         if matches:
             profile = matches[0][1]
             buckets = profile["buckets"]
-            rate = lambda bucket: (f"{buckets[bucket]['rate_per_10m']:.2f}"
-                                   if buckets[bucket]["rate_per_10m"] is not None else "n/a")
-            print(f"Team {team_name}: {profile['games']}g pre/post={rate('pre15')}/{rate('post15')} "
-                  f"behind/ahead={rate('behind')}/{rate('ahead')} tags={profile['tags']}")
+            metric = lambda bucket: (f"{buckets[bucket]['rate_per_10m']:.2f}/10m"
+                                     if buckets[bucket]["rate_per_10m"] is not None else "n/a")
+            kill_share = lambda bucket: pct(buckets[bucket].get("kill_share_pct"))
+            print(f"Team all {team_name} ({profile['games']}g): pre15={metric('pre15')} post15={metric('post15')} "
+                  f"behind={metric('behind')} ks={kill_share('behind')} ahead={metric('ahead')} "
+                  f"ks={kill_share('ahead')} tags={profile['tags']}")
     for slice_name in ("all", "y2026"):
         coefficients = result[slice_name]["live_team_balance"]["coefficients"]
         for target, label in (("early_built", "early"), ("late_conv", "late")):

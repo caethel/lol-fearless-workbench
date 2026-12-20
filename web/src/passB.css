@@ -1,0 +1,536 @@
+.passb-fight-panel,
+.passb-balance-panel {
+  min-width: 0;
+  border: 1px solid #35444d;
+  background: linear-gradient(110deg, #121b21, #10171c 70%);
+}
+
+.passb-fight-panel {
+  margin-top: 12px;
+  padding: 14px;
+}
+
+.passb-panel-heading {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.passb-panel-heading h2 {
+  margin: 3px 0 0;
+  color: #e2ebee;
+  font-size: 13px;
+}
+
+.passb-sample-scope,
+.passb-balance-slot-counts {
+  color: #8c9aa1;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 8px;
+}
+
+.passb-fight-team-grid {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.passb-fight-team {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #34434a;
+  background: #10191e;
+}
+
+.passb-fight-team header {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin-bottom: 8px;
+}
+
+.passb-fight-team header > span {
+  color: #96a4aa;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 8px;
+  font-weight: 750;
+}
+
+.passb-fight-team.team-blue header > span,
+.passb-balance-teams .is-blue,
+.passb-balance-value.is-blue {
+  color: #65cbe0;
+}
+
+.passb-fight-team.team-red header > span,
+.passb-balance-teams .is-red,
+.passb-balance-value.is-red {
+  color: #ed8c92;
+}
+
+.passb-fight-team header strong {
+  min-width: 0;
+  overflow: hidden;
+  color: #e0e9ec;
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.passb-fight-team header small {
+  margin-left: auto;
+  color: #7e8d94;
+  font-size: 7px;
+  text-align: right;
+}
+
+.passb-fight-team > p,
+.passb-empty-note {
+  margin: 0;
+  color: #8e9ba1;
+  font-size: 9px;
+}
+
+.passb-fight-metrics {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.passb-fight-metric {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  padding: 7px;
+  border: 1px solid #2c3940;
+  background: #141e23;
+}
+
+.passb-fight-metric-heading {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.passb-fight-metric-label {
+  color: #8e9da4;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 7px;
+  font-weight: 700;
+}
+
+.passb-fight-pill {
+  min-width: 0;
+  display: inline-flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  padding: 2px 6px;
+  border: 1px solid #59666c99;
+  border-radius: 999px;
+  color: #aab5ba;
+  background: #71818a1c;
+  font-size: 7px;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.passb-fight-pill.is-red {
+  border-color: #dc737c88;
+  color: #efa2a7;
+  background: #a447522e;
+}
+
+.passb-fight-pill.is-blue {
+  border-color: #6ea8c288;
+  color: #a6cde2;
+  background: #477a982e;
+}
+
+.passb-fight-pill.is-green {
+  border-color: #62bb8188;
+  color: #9bd6ae;
+  background: #3286532e;
+}
+
+.passb-fight-pill.is-amber {
+  border-color: #d3a44f88;
+  color: #e6c27f;
+  background: #a777202e;
+}
+
+.passb-fight-pill.is-neutral {
+  border-color: #68777e88;
+  color: #a4afb4;
+  background: #7d8b911c;
+}
+
+.passb-fight-metric > strong {
+  color: #d7e2e6;
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.passb-fight-metric-detail {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  color: #a4b0b5;
+  font-size: 7px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.passb-empty-note {
+  margin-top: 8px;
+}
+
+.passb-balance-panel {
+  grid-column: 1 / -1;
+  min-width: 0;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+}
+
+.passb-balance-panel .passb-panel-heading {
+  margin-bottom: 6px;
+}
+
+.passb-balance-teams {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 7px;
+  font-weight: 750;
+  text-align: right;
+}
+
+.passb-balance-slot-counts {
+  margin-bottom: 7px;
+}
+
+.passb-balance-rows {
+  display: grid;
+  gap: 7px;
+}
+
+.passb-balance-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(130px, 0.7fr) minmax(80px, 1.8fr) 70px;
+  align-items: center;
+  gap: 9px;
+}
+
+.passb-balance-label {
+  color: #c3d0d5;
+  font-size: 8px;
+}
+
+.passb-balance-track {
+  position: relative;
+  height: 11px;
+  overflow: hidden;
+  border: 1px solid #34434a;
+  background: #0e1519;
+}
+
+.passb-balance-fill {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  opacity: 0.78;
+}
+
+.passb-balance-fill.is-blue {
+  background: #147d94;
+}
+
+.passb-balance-fill.is-red {
+  background: #a44752;
+}
+
+.passb-balance-zero {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  border-left: 1px solid #c1cdd1;
+  opacity: 0.76;
+}
+
+.passb-balance-marker,
+.passb-balance-ghost {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  transform: translateX(-1px);
+}
+
+.passb-balance-marker {
+  z-index: 1;
+  background: #e2ebee;
+}
+
+.passb-balance-ghost {
+  z-index: 2;
+  width: 5px;
+  border: 1px dashed #e2ebee;
+  background: transparent;
+  opacity: 0.7;
+}
+
+.passb-balance-value {
+  color: #d4e0e4;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 8px;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.passb-balance-axis {
+  display: grid;
+  grid-template-columns: 1fr 1fr 1fr;
+  margin: 4px 79px 0 0;
+  color: #78868d;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 6px;
+}
+
+.passb-balance-axis strong {
+  color: #aebdc2;
+  text-align: center;
+}
+
+.passb-balance-axis span:last-child {
+  text-align: right;
+}
+
+.passb-balance-hover {
+  margin: 7px 0 0;
+  color: #d0dde1;
+  font-size: 8px;
+}
+
+.passb-balance-hover small {
+  color: #91a0a6;
+}
+
+.passb-enemy-summary {
+  min-width: 0;
+  display: grid;
+  align-content: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+
+.passb-enemy-summary > span {
+  color: #84939a;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 7px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.passb-enemy-summary-rows {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.passb-enemy-summary-axis {
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+}
+
+.passb-enemy-axis-label {
+  flex: 0 0 29px;
+  color: #a4b0b5;
+  font-size: 7px;
+  font-weight: 700;
+}
+
+.passb-enemy-summary-axis .passb-fight-pill {
+  padding: 2px 5px;
+  font-size: 6px;
+}
+
+.passb-enemy-axis-rate {
+  margin-left: auto;
+  color: #a4b0b5;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 7px;
+  white-space: nowrap;
+}
+
+.passb-enemy-summary > small {
+  color: #89979e;
+  font-size: 7px;
+  line-height: 1.35;
+}
+
+.passb-open-kit {
+  min-width: 0;
+  display: grid;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px solid #2b3940;
+}
+
+.passb-open-kit > strong {
+  color: #aebdc3;
+  font-family: 'SFMono-Regular', Consolas, monospace;
+  font-size: 7px;
+  letter-spacing: 0.05em;
+}
+
+.passb-open-kit-cards {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.passb-open-kit-card {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px;
+  border: 1px solid #34444c;
+  color: #dce7ea;
+  background: #141e23;
+  text-align: left;
+  cursor: pointer;
+}
+
+.passb-open-kit-card:hover,
+.passb-open-kit-card:focus-visible {
+  border-color: #63828d;
+  background: #1a282e;
+}
+
+.passb-open-kit-card .live-context-portrait {
+  width: 25px;
+  height: 25px;
+  flex: 0 0 25px;
+}
+
+.passb-open-kit-card > span {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+
+.passb-open-kit-card b {
+  overflow: hidden;
+  font-size: 8px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.passb-open-kit-card small {
+  overflow: hidden;
+  color: #99a8ae;
+  font-size: 7px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-context-reserve {
+  border: 1px solid #34444c;
+  background: #121b20;
+}
+
+.live-context-reserve > small {
+  color: #84939a;
+  font-size: 7px;
+}
+
+@media (max-width: 1280px) {
+  .series-meta {
+    min-width: 0;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .series-game-settings {
+    min-width: 0;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+
+  .live-context-strip {
+    grid-template-columns: minmax(0, 1fr) minmax(118px, 150px);
+  }
+
+  .live-context-reserve {
+    min-width: 0;
+    padding: 6px;
+  }
+}
+
+@media (max-width: 900px) {
+  .passb-fight-team-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .passb-open-kit-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 620px) {
+  .passb-fight-panel {
+    padding: 10px;
+  }
+
+  .passb-fight-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .passb-balance-row {
+    grid-template-columns: minmax(0, 1fr) 58px;
+  }
+
+  .passb-balance-label {
+    grid-column: 1 / -1;
+  }
+
+  .passb-balance-track {
+    grid-column: 1;
+  }
+
+  .passb-balance-value {
+    grid-column: 2;
+  }
+
+  .passb-balance-axis {
+    margin-right: 66px;
+  }
+
+  .passb-open-kit-cards {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

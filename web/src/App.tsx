@@ -3,13 +3,16 @@ import './App.css'
 import './slice2.css'
 import './slice3.css'
 import './slice35.css'
+import './passB.css'
 import ChampionPortrait from './components/ChampionPortrait'
 import InfoTip from './components/InfoTip'
 import ObjectiveOdds from './components/ObjectiveOdds'
 import Slice3Analytics, { type Slice3PickChoice } from './components/Slice3Analytics'
 import LiveContextStrip from './components/LiveContextStrip'
+import { FightTendencyPanel, LiveTeamBalance } from './components/PassBInsights'
 import './objectives.css'
 import { demoData } from './demoData'
+import { loadTeamProfiles, type TeamProfiles } from './lib/teamProfiles'
 import {
   parseSliceData,
   type Champion,
@@ -236,6 +239,7 @@ function App() {
   const [drafts, setDrafts] = useState<Record<number, DraftAction[]>>({})
   const [gameWinners, setGameWinners] = useState<Record<number, string>>({})
   const [data, setData] = useState<SliceData | null>(null)
+  const [teamProfiles, setTeamProfiles] = useState<TeamProfiles | null>(null)
   const [hoveredChampion, setHoveredChampion] = useState<{ key: string; name: string } | null>(null)
   const [dataSource, setDataSource] = useState<DataSource>('loading')
   const [dataError, setDataError] = useState('')
@@ -289,6 +293,14 @@ function App() {
       }
     }
     void loadData()
+    return () => { cancelled = true }
+  }, [])
+
+  useEffect(() => {
+    let cancelled = false
+    void loadTeamProfiles().then((profiles) => {
+      if (!cancelled) setTeamProfiles(profiles)
+    })
     return () => { cancelled = true }
   }, [])
 
@@ -490,9 +502,29 @@ function App() {
     .map((action) => resolvedPickRole(action, champions, yearSlice))
     .filter((role): role is Role => role !== undefined))
   const pickedChampionKeys = new Set(currentDraft.filter((action) => action.action === 'pick').map((action) => action.championKey))
+  const bannedChampionKeys = new Set(currentDraft.filter((action) => action.action === 'ban').map((action) => action.championKey))
+  const hoveredBalanceChampion = hoveredChampion
+    ? champions.find((champion) => champion.key === hoveredChampion.key)
+    : undefined
+  const hoveredBalanceRole = hoveredBalanceChampion
+    ? activeRole !== 'ALL' && championSupportsRole(hoveredBalanceChampion, activeRole, yearSlice)
+      ? activeRole
+      : championHighestRole(hoveredBalanceChampion, yearSlice)
+    : undefined
+  const balanceHover = hoveredBalanceChampion && nextSlot?.action === 'pick'
+    && !usedChampionKeys.has(hoveredBalanceChampion.key)
+    && !lockedChampionKeys.has(hoveredBalanceChampion.key)
+    && !bannedChampionKeys.has(hoveredBalanceChampion.key)
+    ? {
+      champion: hoveredBalanceChampion,
+      role: hoveredBalanceRole === 'TBD' ? undefined : hoveredBalanceRole,
+      side: nextSlot.side,
+    }
+    : null
 
   function handleChampionHover(champion: { key: string; name: string } | null) {
-    if (champion && (usedChampionKeys.has(champion.key) || lockedChampionKeys.has(champion.key))) {
+    if (champion && (usedChampionKeys.has(champion.key) || lockedChampionKeys.has(champion.key)
+      || (nextSlot?.action === 'pick' && bannedChampionKeys.has(champion.key)))) {
       setHoveredChampion(null)
       return
     }
@@ -541,12 +573,15 @@ function App() {
     })
   }
 
-  function chooseChampion(champion: Champion) {
+  function chooseChampion(champion: Champion, preferredRole?: Role) {
     if (!nextSlot || usedChampionKeys.has(champion.key)) return
-    if (nextSlot.action === 'pick' && lockedChampionKeys.has(champion.key)) return
-    const assignedRole = activeRole !== 'ALL' && championSupportsRole(champion, activeRole, yearSlice)
-      ? activeRole
-      : championHighestRole(champion, yearSlice)
+    if (nextSlot.action === 'pick' && (lockedChampionKeys.has(champion.key) || bannedChampionKeys.has(champion.key))) return
+    const assignedRole = preferredRole && nextSlot.action === 'pick'
+      && championSupportsRole(champion, preferredRole, yearSlice)
+      ? preferredRole
+      : activeRole !== 'ALL' && championSupportsRole(champion, activeRole, yearSlice)
+        ? activeRole
+        : championHighestRole(champion, yearSlice)
     updateCurrentDraft([...currentDraft, {
       championKey: champion.key,
       championName: champion.name,
@@ -559,9 +594,9 @@ function App() {
     setHoveredChampion(null)
   }
 
-  function chooseChampionByKey(championKey: string) {
+  function chooseChampionByKey(championKey: string, preferredRole?: Role) {
     const champion = champions.find((item) => item.key === championKey)
-    if (champion) chooseChampion(champion)
+    if (champion) chooseChampion(champion, preferredRole)
   }
 
   function setPickRole(index: number, nextRole: Role | 'TBD') {
@@ -1143,6 +1178,14 @@ function App() {
                 </Panel>
               </div>
             </div>
+            <FightTendencyPanel
+              profiles={teamProfiles}
+              yearSlice={yearSlice}
+              teams={[
+                { side: 'Blue', team: currentBlueTeam },
+                { side: 'Red', team: currentRedTeam },
+              ]}
+            />
           </section>
         )}
 
@@ -1245,6 +1288,7 @@ function App() {
                 blueTeam={currentBlueTeam}
                 redTeam={currentRedTeam}
                 slice3={data?.slice3 ?? null}
+                teamProfiles={teamProfiles}
                 yearSlice={yearSlice}
                 currentDraft={currentDraft}
                 nextSlot={nextSlot}
@@ -1256,6 +1300,17 @@ function App() {
                 onResponseModeChange={setResponseMode}
                 onChampionAction={chooseChampionByKey}
                 hoveredChampion={hoveredChampion}
+              />
+              <LiveTeamBalance
+                blueTeam={currentBlueTeam}
+                redTeam={currentRedTeam}
+                bluePicks={currentDraft.filter((action) => action.action === 'pick' && action.side === 'Blue')
+                  .map((action) => ({ champion: action.championName, role: resolvedPickRole(action, champions, yearSlice) }))}
+                redPicks={currentDraft.filter((action) => action.action === 'pick' && action.side === 'Red')
+                  .map((action) => ({ champion: action.championName, role: resolvedPickRole(action, champions, yearSlice) }))}
+                hover={balanceHover}
+                profiles={teamProfiles}
+                yearSlice={yearSlice}
               />
               <div
                 className={`fearless-lock-row ${lockedChampionDetails.length ? 'has-locks' : 'is-empty'}`}

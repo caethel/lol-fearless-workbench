@@ -8,6 +8,14 @@ import type {
   Team,
   YearSlice,
 } from '../lib/sliceData'
+import {
+  getTeamFightProfile,
+  normalizeChampionName,
+  type FightBucket,
+  type TeamProfiles,
+} from '../lib/teamProfiles'
+import { verifiedDuoPairs, verifiedDuoPatch } from '../lib/verifiedDuos'
+import { getFightTagPresentation } from './PassBInsights'
 
 export type LiveDraftAction = {
   championKey: string
@@ -45,6 +53,7 @@ type LiveContextStripProps = {
   blueTeam?: Team
   redTeam?: Team
   slice3: { all: Slice3YearSlice; y2026: Slice3YearSlice } | null
+  teamProfiles: TeamProfiles | null
   yearSlice: YearSlice
   currentDraft: LiveDraftAction[]
   nextSlot?: LiveDraftSlot
@@ -54,7 +63,7 @@ type LiveContextStripProps = {
   activeRole: Role | 'ALL'
   responseMode: ResponseMode
   onResponseModeChange: (mode: ResponseMode) => void
-  onChampionAction: (championKey: string) => void
+  onChampionAction: (championKey: string, role?: Role) => void
   hoveredChampion: { key: string; name: string } | null
 }
 
@@ -67,6 +76,11 @@ function pct(value: number) {
 function liftLabel(value: number | undefined) {
   if (value === undefined) return 'lift —'
   return `${value > 0 ? '+' : value < 0 ? '−' : ''}${(Math.abs(value) * 100).toFixed(1)} pp lift`
+}
+
+function shortFightRate(bucket: FightBucket | undefined) {
+  if (bucket?.insufficient_sample) return '<20m'
+  return typeof bucket?.rate_per_10m === 'number' ? bucket.rate_per_10m.toFixed(2) : '—'
 }
 
 function ResponseModeToggle({ mode, onChange }: {
@@ -229,6 +243,7 @@ export default function LiveContextStrip({
   blueTeam,
   redTeam,
   slice3,
+  teamProfiles,
   yearSlice,
   currentDraft,
   nextSlot,
@@ -251,6 +266,7 @@ export default function LiveContextStrip({
   const banned = new Set(currentDraft.filter((action) => action.action === 'ban').map((action) => action.championKey))
   const picked = new Set(picks.map((action) => action.championKey))
   const championByKey = new Map(champions.map((champion) => [champion.key, champion]))
+  const championByNormalizedName = new Map(champions.map((champion) => [normalizeChampionName(champion.name), champion]))
   const assignedRoleForAction = (action: LiveDraftAction) => action.role && action.role !== 'TBD'
     ? action.role
     : primaryChampionRole(championByKey.get(action.championKey), yearSlice)
@@ -259,6 +275,32 @@ export default function LiveContextStrip({
   const activeOpenRoles = openRolesFor(nextSlot?.side)
   const enemyOpenRoles = openRolesFor(enemySide)
   const unavailable = (key: string) => unavailableReason(key, banned, lockedChampionKeys, picked)
+  const openKitSynergies = (() => {
+    if (!nextSlot || nextSlot.action !== 'pick') return []
+    const activePicksWithRoles = picks.filter((action) => action.side === nextSlot.side).flatMap((action) => {
+      const role = assignedRoleForAction(action)
+      return role ? [{ action, role }] : []
+    })
+    if (!activePicksWithRoles.length) return []
+
+    const suggestions: { champion: Champion; role: Role; allyName: string }[] = []
+    activePicksWithRoles.forEach(({ action, role: allyRole }) => {
+      verifiedDuoPairs.forEach((duo) => {
+        for (let index = 0; index < 2; index += 1) {
+          if (duo.roles[index] !== allyRole
+            || normalizeChampionName(duo.champs[index]) !== normalizeChampionName(action.championName)) continue
+          const partnerIndex = index === 0 ? 1 : 0
+          const partnerRole = duo.roles[partnerIndex]
+          if (!activeOpenRoles.has(partnerRole)) continue
+          const champion = championByNormalizedName.get(normalizeChampionName(duo.champs[partnerIndex]))
+          if (!champion || unavailable(champion.key)) continue
+          if (suggestions.some((suggestion) => suggestion.champion.key === champion.key && suggestion.role === partnerRole)) continue
+          suggestions.push({ champion, role: partnerRole, allyName: action.championName })
+        }
+      })
+    })
+    return suggestions.slice(0, 3)
+  })()
   const blindRows = yearData?.blindability ?? []
   const blindGamesFloor = yearSlice === 'all' ? 20 : 8
   const noOpenBlindsMessage = `No available picks in open roles meet n ≥ ${blindGamesFloor} and 50% matchup coverage when known.`
@@ -486,6 +528,26 @@ export default function LiveContextStrip({
             : contextType === 'p7'
               ? 'Pick after BP2'
                 : 'Pick after enemy lock'
+  const lastPickedSide = picks[picks.length - 1]?.side
+  const fallbackEnemySide = lastPickedSide === 'Blue' ? 'Red' : lastPickedSide === 'Red' ? 'Blue' : undefined
+  const summaryEnemyTeam = enemyTeam ?? (fallbackEnemySide === 'Blue' ? blueTeam : fallbackEnemySide === 'Red' ? redTeam : undefined)
+  const enemyFightProfile = summaryEnemyTeam
+    ? getTeamFightProfile(teamProfiles, yearSlice, summaryEnemyTeam.id)
+    : undefined
+  const enemyFightBuckets = enemyFightProfile?.buckets
+  const enemyPaceInsufficient = Boolean(enemyFightBuckets?.pre15?.insufficient_sample || enemyFightBuckets?.post15?.insufficient_sample)
+  const enemyPace = getFightTagPresentation(enemyFightProfile?.tags?.early_late, 'early_late', enemyPaceInsufficient)
+  const enemyBehind = getFightTagPresentation(
+    enemyFightProfile?.tags?.when_behind,
+    'when_behind',
+    Boolean(enemyFightBuckets?.behind?.insufficient_sample),
+  )
+  const enemyAhead = getFightTagPresentation(
+    enemyFightProfile?.tags?.when_ahead,
+    'when_ahead',
+    Boolean(enemyFightBuckets?.ahead?.insufficient_sample),
+  )
+  const enemyScope = yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'
 
   return (
     <section className="live-context-strip" aria-label="Live draft context">
@@ -515,7 +577,6 @@ export default function LiveContextStrip({
                     />
                   ))}
                 </div>
-                <div className="live-team-balance-hook" aria-label="Live Team Balance panel reserved for future implementation" />
               </div>
             ) : contextType === 'bp1' ? (
               <div className="live-context-section">
@@ -614,11 +675,62 @@ export default function LiveContextStrip({
             </div>
           )}
         </div>
+        {openKitSynergies.length > 0 && (
+          <div className="passb-open-kit" aria-label="Open Kit Synergies">
+            <strong>Open Kit Synergies · Patch {verifiedDuoPatch}</strong>
+            <div className="passb-open-kit-cards">
+              {openKitSynergies.map(({ champion, role, allyName }) => (
+                <button
+                  className="passb-open-kit-card"
+                  type="button"
+                  key={`${champion.key}:${role}`}
+                  onClick={() => onChampionAction(champion.key, role)}
+                  aria-label={`Pick ${champion.name} ${role}, pairs with ${allyName}`}
+                >
+                  <ChampionPortrait name={champion.name} championKey={champion.key} className="live-context-portrait" />
+                  <span><b>{champion.name} · {role}</b><small>Pairs w/ {allyName}</small></span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
-      <aside className="live-context-reserve" aria-label="Enemy Fight Tendency space reserved; metric not yet implemented">
-        <span>ENEMY FIGHT TENDENCY</span>
-        <small>Reserved</small>
+      <aside className="live-context-reserve passb-enemy-summary" aria-label="Enemy Fight Tendency">
+        <span>ENEMY FIGHT TENDENCY · {summaryEnemyTeam?.name ?? 'ENEMY'}</span>
+        {summaryEnemyTeam && enemyFightProfile ? (
+          <>
+            <div className="passb-enemy-summary-rows">
+              <div className="passb-enemy-summary-axis" title={enemyPace.description}>
+                <span className="passb-enemy-axis-label">Pace</span>
+                <span className={`passb-fight-pill is-${enemyPace.tone}`}>{enemyPace.label}</span>
+                <small className="passb-enemy-axis-rate">
+                  {shortFightRate(enemyFightBuckets?.pre15)}→{shortFightRate(enemyFightBuckets?.post15)}/10m
+                </small>
+              </div>
+              <div className="passb-enemy-summary-axis" title={enemyBehind.description}>
+                <span className="passb-enemy-axis-label">Behind</span>
+                <span className={`passb-fight-pill is-${enemyBehind.tone}`}>{enemyBehind.label}</span>
+                <small className="passb-enemy-axis-rate">
+                  {shortFightRate(enemyFightBuckets?.behind)}{enemyFightBuckets?.behind?.insufficient_sample ? '' : '/10m'}
+                </small>
+              </div>
+              <div className="passb-enemy-summary-axis" title={enemyAhead.description}>
+                <span className="passb-enemy-axis-label">Ahead</span>
+                <span className={`passb-fight-pill is-${enemyAhead.tone}`}>{enemyAhead.label}</span>
+                <small className="passb-enemy-axis-rate">
+                  {shortFightRate(enemyFightBuckets?.ahead)}{enemyFightBuckets?.ahead?.insufficient_sample ? '' : '/10m'}
+                </small>
+              </div>
+            </div>
+            <small>{enemyScope} · {enemyFightProfile.games ?? '—'} games</small>
+          </>
+        ) : (
+          <>
+            <strong>{summaryEnemyTeam ? 'Fight profile unavailable in this slice.' : 'No active enemy profile.'}</strong>
+            <small>{enemyScope}</small>
+          </>
+        )}
       </aside>
     </section>
   )
