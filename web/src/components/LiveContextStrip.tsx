@@ -177,13 +177,14 @@ function unavailableReason(
   return ''
 }
 
-function ContextItems({ items, unavailable = () => '', onChampionAction, liftFloor }: {
+function ContextItems({ items, unavailable = () => '', onChampionAction, liftFloor, emptyMessage }: {
   items: ResponseItem[]
   unavailable?: (item: ResponseItem) => string
   onChampionAction?: (championKey: string) => void
   liftFloor?: number
+  emptyMessage?: string
 }) {
-  if (!items.length) return <p className="live-context-empty">No qualifying historical entries in this slice.</p>
+  if (!items.length) return <p className="live-context-empty">{emptyMessage ?? 'No qualifying historical entries in this slice.'}</p>
   return (
     <ol className="live-context-items">
       {items.map((item, index) => {
@@ -259,8 +260,11 @@ export default function LiveContextStrip({
   const enemyOpenRoles = openRolesFor(enemySide)
   const unavailable = (key: string) => unavailableReason(key, banned, lockedChampionKeys, picked)
   const blindRows = yearData?.blindability ?? []
+  const blindGamesFloor = yearSlice === 'all' ? 20 : 8
+  const noOpenBlindsMessage = `No available picks in open roles meet n ≥ ${blindGamesFloor} and 50% matchup coverage when known.`
   const openBlinds = (openRoles: Set<Role>, limit = 3) => blindRows
-    .filter((point) => openRoles.has(point.role) && !unavailable(point.champion_key))
+    .filter((point) => openRoles.has(point.role) && !unavailable(point.champion_key)
+      && point.games >= blindGamesFloor && (point.q_covered === undefined || point.q_covered >= 0.5))
     .sort((left, right) => right.blind - left.blind || right.games - left.games)
     .slice(0, limit)
     .map((point) => ({
@@ -534,14 +538,14 @@ export default function LiveContextStrip({
             ) : contextType === 'opening' ? (
               <div className="live-context-section">
                 <strong>Top open Blindable picks</strong>
-                <ContextItems items={openBlinds(activeOpenRoles, 4)} onChampionAction={onChampionAction} />
+                <ContextItems items={openBlinds(activeOpenRoles, 4)} onChampionAction={onChampionAction} emptyMessage={noOpenBlindsMessage} />
                 {openingRole && <small className="live-context-quiet-note">Common P1 role for {activeTeam?.name ?? 'this team'}: {openingRole} · {openingRoleCounts?.[openingRole]}/{openingRoleN}</small>}
               </div>
             ) : contextType === 'p7' ? (
               <div className="live-context-columns">
                 <div className="live-context-section">
                   <strong>Open picks · remaining roles</strong>
-                  <ContextItems items={p7OpenPicks} onChampionAction={onChampionAction} />
+                  <ContextItems items={p7OpenPicks} onChampionAction={onChampionAction} emptyMessage={noOpenBlindsMessage} />
                 </div>
                 <div className="live-context-section">
                   <strong>Unresolved lane replies</strong>
@@ -559,7 +563,7 @@ export default function LiveContextStrip({
                 </div>
                 <div className="live-context-section">
                   <strong>Best open blinds{doubleRotationSecond ? ' · focus' : ''}</strong>
-                  <ContextItems items={openBlinds(activeOpenRoles, bestBlindLimit)} onChampionAction={onChampionAction} />
+                  <ContextItems items={openBlinds(activeOpenRoles, bestBlindLimit)} onChampionAction={onChampionAction} emptyMessage={noOpenBlindsMessage} />
                 </div>
               </div>
             )}
