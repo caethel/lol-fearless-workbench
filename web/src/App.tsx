@@ -2,10 +2,12 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent, type ReactNode 
 import './App.css'
 import './slice2.css'
 import './slice3.css'
+import './slice35.css'
 import ChampionPortrait from './components/ChampionPortrait'
 import InfoTip from './components/InfoTip'
 import ObjectiveOdds from './components/ObjectiveOdds'
 import Slice3Analytics, { type Slice3PickChoice } from './components/Slice3Analytics'
+import LiveContextStrip from './components/LiveContextStrip'
 import './objectives.css'
 import { demoData } from './demoData'
 import {
@@ -34,6 +36,7 @@ const yearOptions: { key: YearSlice; label: string }[] = [
   { key: 'y2026', label: '2026 Only' },
   { key: 'all', label: 'All (25–26)' },
 ]
+type ResponseMode = 'this_role_only' | 'all_replies'
 
 type DraftAction = {
   championKey: string
@@ -48,6 +51,13 @@ type DraftSlot = {
   phase: string
   side: Side
   actionNumber: number
+}
+
+type DisplayDraftSlot = DraftSlot & {
+  index: number
+  turnNumber: number
+  sideActionNumber: number
+  pickNumber: number
 }
 
 type DataSource = 'loading' | 'local' | 'demo' | 'bundle'
@@ -127,15 +137,6 @@ function roleShareEntries(champion: Champion | undefined, yearSlice: YearSlice) 
     .sort((left, right) => right.role_share - left.role_share || roles.indexOf(left.role) - roles.indexOf(right.role))
 }
 
-function championDefaultRole(champion: Champion, yearSlice: YearSlice): Role | 'TBD' {
-  const shares = roleShareEntries(champion, yearSlice)
-  if (shares.length) return shares[0].role_share < 0.75 ? 'TBD' : shares[0].role
-  if (champion.allowedRoles.length === 1 && roles.includes(champion.allowedRoles[0] as Role)) {
-    return champion.allowedRoles[0] as Role
-  }
-  return 'TBD'
-}
-
 function championHighestRole(champion: Champion | undefined, yearSlice: YearSlice): Role | 'TBD' {
   const inferred = roleShareEntries(champion, yearSlice)[0]?.role
   if (inferred) return inferred
@@ -143,12 +144,9 @@ function championHighestRole(champion: Champion | undefined, yearSlice: YearSlic
   return prior && roles.includes(prior as Role) ? prior as Role : 'TBD'
 }
 
-function championRoleLabel(champion: Champion | undefined, yearSlice: YearSlice) {
-  const shares = roleShareEntries(champion, yearSlice)
-  if (shares.length) {
-    return shares.map(({ role, role_share }) => `${role} ${Math.round(role_share * 100)}%`).join(' / ')
-  }
-  return champion?.allowedRoles.length ? `Role prior ${champion.allowedRoles.join(' / ')}` : 'No role history'
+function championSupportsRole(champion: Champion, role: Role, yearSlice: YearSlice) {
+  const splits = champion.roleSplits?.[yearSlice]
+  return splits ? splits[role].games > 0 : champion.allowedRoles.includes(role)
 }
 
 function championPickerUsage(champion: Champion, yearSlice: YearSlice, role: RoleFilter) {
@@ -189,22 +187,56 @@ function responseRotationForPick(position: number) {
   return 'P10'
 }
 
+function resolvedPickRole(action: DraftAction, champions: Champion[], yearSlice: YearSlice): Role | undefined {
+  if (action.role && action.role !== 'TBD') return action.role
+  const primaryRole = championHighestRole(champions.find((champion) => champion.key === action.championKey), yearSlice)
+  return primaryRole === 'TBD' ? undefined : primaryRole
+}
+
+function simultaneousPickGroups(slots: DisplayDraftSlot[]) {
+  const grouped: DisplayDraftSlot[][] = []
+  for (let index = 0; index < slots.length; index += 1) {
+    const slot = slots[index]
+    if ([2, 4, 8].includes(slot.pickNumber)) {
+      const partner = slots[index + 1]
+      if (partner?.pickNumber === slot.pickNumber + 1 && partner.side === slot.side) {
+        grouped.push([slot, partner])
+        index += 1
+        continue
+      }
+    }
+    grouped.push([slot])
+  }
+  return grouped
+}
+
+function pickStepLabel(pickNumber: number) {
+  if ([2, 3].includes(pickNumber)) return '2–3'
+  if ([4, 5].includes(pickNumber)) return '4–5'
+  if ([8, 9].includes(pickNumber)) return '8–9'
+  return String(pickNumber)
+}
+
 function App() {
   const [activeView, setActiveView] = useState<View>('Setup & Scouting')
   const [format, setFormat] = useState<SeriesFormat>(3)
   const [activeGame, setActiveGame] = useState(1)
-  const [firstPickingSide, setFirstPickingSide] = useState<Side>('Blue')
+  const [firstPickingSides, setFirstPickingSides] = useState<Record<number, Side>>({})
+  const [gameSideSwaps, setGameSideSwaps] = useState<Record<number, boolean>>({})
   const [banPerspective, setBanPerspective] = useState<'made' | 'faced'>('made')
   const [duoCategory, setDuoCategory] = useState<'JGL+MID' | 'BOT+SUP'>('JGL+MID')
+  const [responseMode, setResponseMode] = useState<ResponseMode>('this_role_only')
   const [activeRole, setActiveRole] = useState<RoleFilter>('ALL')
   const [yearSlice, setYearSlice] = useState<YearSlice>('all')
   const [gameNumberBucket, setGameNumberBucket] = useState<GameNumberBucket>('all_games')
   const [search, setSearch] = useState('')
+  const [hideUnavailable, setHideUnavailable] = useState(true)
   const [teamAId, setTeamAId] = useState('')
   const [teamBId, setTeamBId] = useState('')
   const [drafts, setDrafts] = useState<Record<number, DraftAction[]>>({})
-  const [gameWinners, setGameWinners] = useState<Record<number, Side>>({})
+  const [gameWinners, setGameWinners] = useState<Record<number, string>>({})
   const [data, setData] = useState<SliceData | null>(null)
+  const [hoveredChampion, setHoveredChampion] = useState<{ key: string; name: string } | null>(null)
   const [dataSource, setDataSource] = useState<DataSource>('loading')
   const [dataError, setDataError] = useState('')
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -322,7 +354,8 @@ function App() {
       setTeamBId('')
       setFormat(3)
       setActiveGame(1)
-      setFirstPickingSide('Blue')
+      setFirstPickingSides({})
+      setGameSideSwaps({})
       setDrafts({})
       setGameWinners({})
       setActiveRole('ALL')
@@ -340,6 +373,25 @@ function App() {
     : 0
   const teamA = teams.find((team) => team.id === teamAId)
   const teamB = teams.find((team) => team.id === teamBId)
+  const firstPickingSide = firstPickingSides[activeGame] ?? 'Blue'
+  const gameSideSwapped = gameSideSwaps[activeGame] ?? false
+  const teamForSide = (side: Side, game = activeGame) => {
+    const swapped = gameSideSwaps[game] ?? false
+    const isTeamA = side === 'Blue' ? !swapped : swapped
+    return isTeamA ? teamA : teamB
+  }
+  const teamIdentityForSide = (side: Side, game = activeGame) => {
+    const swapped = gameSideSwaps[game] ?? false
+    const isTeamA = side === 'Blue' ? !swapped : swapped
+    return isTeamA ? teamAId || '__teamA__' : teamBId || '__teamB__'
+  }
+  const currentBlueTeam = teamForSide('Blue')
+  const currentRedTeam = teamForSide('Red')
+  const teamNameForSide = (side: Side, game = activeGame) => {
+    const swapped = gameSideSwaps[game] ?? false
+    const isTeamA = side === 'Blue' ? !swapped : swapped
+    return teamForSide(side, game)?.name ?? (isTeamA ? 'Team A' : 'Team B')
+  }
   const currentDraft = drafts[activeGame] ?? []
   const draftSlots = useMemo(() => makeDraftSlots(firstPickingSide), [firstPickingSide])
   const nextSlot = draftSlots[currentDraft.length]
@@ -347,6 +399,9 @@ function App() {
     ...slot,
     index,
     turnNumber: index + 1,
+    pickNumber: slot.action === 'pick'
+      ? draftSlots.slice(0, index + 1).filter((candidate) => candidate.action === 'pick').length
+      : 0,
     sideActionNumber: draftSlots.slice(0, index + 1)
       .filter((candidate) => candidate.action === slot.action && candidate.side === slot.side).length,
   }))
@@ -371,14 +426,7 @@ function App() {
     key,
     game,
     champion: champions.find((item) => item.key === key),
-    role: championHighestRole(champions.find((item) => item.key === key), yearSlice),
-    roleLabel: championRoleLabel(champions.find((item) => item.key === key), yearSlice),
   }))
-  const lockedRoleGroups = roles.map((role) => ({
-    role,
-    champions: lockedChampionDetails.filter((locked) => locked.role === role),
-  }))
-  const flexLockedChampions = lockedChampionDetails.filter((locked) => locked.role === 'TBD')
   const usedChampionKeys = new Set(currentDraft.map((action) => action.championKey))
   const currentPickChoices: Slice3PickChoice[] = [
     ...pickDisplaySlots.flatMap((slot, index) => {
@@ -389,6 +437,7 @@ function App() {
         side: action.side,
         rotation: responseRotationForPick(index + 1),
         label: `G${activeGame} P${index + 1}`,
+        role: resolvedPickRole(action, champions, yearSlice),
       }] : []
     }),
     ...lockedChampionDetails.flatMap(({ key, game, champion }) => {
@@ -401,30 +450,54 @@ function App() {
         side: action.side,
         rotation: responseRotationForPick(position),
         label: `G${game} P${position}`,
+        role: resolvedPickRole(action, champions, yearSlice),
       }] : []
     }),
   ]
+  const exactChampionSearch = search.trim().toLowerCase()
   const filteredChampions = useMemo(() => champions
     .filter((champion) => activeRole === 'ALL'
+      || champion.name.toLowerCase() === exactChampionSearch
       || (champion.roleSplits
         ? champion.roleSplits[yearSlice][activeRole].games > 0
         : champion.allowedRoles.includes(activeRole)))
-    .filter((champion) => champion.name.toLowerCase().includes(search.trim().toLowerCase()))
+    .filter((champion) => champion.name.toLowerCase().includes(exactChampionSearch))
     .sort((left, right) => championPickerUsage(right, yearSlice, activeRole).games
       - championPickerUsage(left, yearSlice, activeRole).games || left.name.localeCompare(right.name)),
-  [activeRole, champions, search, yearSlice])
+  [activeRole, champions, exactChampionSearch, yearSlice])
+  const visibleChampions = filteredChampions.filter((champion) => {
+    if (!hideUnavailable) return true
+    const unavailable = lockedChampionKeys.has(champion.key) || usedChampionKeys.has(champion.key)
+    return !unavailable || champion.name.toLowerCase() === exactChampionSearch
+  })
 
-  const blueScore = Object.values(gameWinners).filter((winner) => winner === 'Blue').length
-  const redScore = Object.values(gameWinners).filter((winner) => winner === 'Red').length
+  const teamAIdentity = teamAId || '__teamA__'
+  const teamBIdentity = teamBId || '__teamB__'
+  const teamAScore = Object.values(gameWinners).filter((winner) => winner === teamAIdentity).length
+  const teamBScore = Object.values(gameWinners).filter((winner) => winner === teamBIdentity).length
+  const blueScore = teamIdentityForSide('Blue') === teamAIdentity ? teamAScore : teamBScore
+  const redScore = teamIdentityForSide('Red') === teamAIdentity ? teamAScore : teamBScore
+  const winnerSideForGame = (game: number) => sides.find((side) =>
+    gameWinners[game] && gameWinners[game] === teamIdentityForSide(side, game))
   const winsNeeded = Math.ceil(format / 2)
-  const seriesComplete = blueScore >= winsNeeded || redScore >= winsNeeded
+  const seriesComplete = teamAScore >= winsNeeded || teamBScore >= winsNeeded
   const eliminationGame = !seriesComplete
-    && (blueScore === winsNeeded - 1 || redScore === winsNeeded - 1)
-  const teamNameForSide = (side: Side) => side === 'Blue'
-    ? teamA?.name || 'Team A'
-    : teamB?.name || 'Team B'
+    && (teamAScore === winsNeeded - 1 || teamBScore === winsNeeded - 1)
   const openingPickSlots = pickDisplaySlots.slice(0, 3)
   const respondingSide: Side = firstPickingSide === 'Blue' ? 'Red' : 'Blue'
+  const filledRolesForActiveSide = new Set(currentDraft
+    .filter((action) => action.action === 'pick' && action.side === nextSlot?.side)
+    .map((action) => resolvedPickRole(action, champions, yearSlice))
+    .filter((role): role is Role => role !== undefined))
+  const pickedChampionKeys = new Set(currentDraft.filter((action) => action.action === 'pick').map((action) => action.championKey))
+
+  function handleChampionHover(champion: { key: string; name: string } | null) {
+    if (champion && (usedChampionKeys.has(champion.key) || lockedChampionKeys.has(champion.key))) {
+      setHoveredChampion(null)
+      return
+    }
+    setHoveredChampion(champion)
+  }
 
   function chooseFormat(nextFormat: SeriesFormat) {
     setFormat(nextFormat)
@@ -435,12 +508,22 @@ function App() {
     setGameWinners((current) => Object.fromEntries(
       Object.entries(current).filter(([game]) => Number(game) <= nextFormat),
     ))
+    setFirstPickingSides((current) => Object.fromEntries(
+      Object.entries(current).filter(([game]) => Number(game) <= nextFormat),
+    ))
+    setGameSideSwaps((current) => Object.fromEntries(
+      Object.entries(current).filter(([game]) => Number(game) <= nextFormat),
+    ))
   }
 
   function chooseFirstSide(side: Side) {
     if (side === firstPickingSide) return
-    setFirstPickingSide(side)
-    setDrafts({})
+    setFirstPickingSides((current) => ({ ...current, [activeGame]: side }))
+  }
+
+  function toggleGameSides() {
+    if (currentDraft.length) return
+    setGameSideSwaps((current) => ({ ...current, [activeGame]: !current[activeGame] }))
   }
 
   function swapSides() {
@@ -461,22 +544,31 @@ function App() {
   function chooseChampion(champion: Champion) {
     if (!nextSlot || usedChampionKeys.has(champion.key)) return
     if (nextSlot.action === 'pick' && lockedChampionKeys.has(champion.key)) return
+    const assignedRole = activeRole !== 'ALL' && championSupportsRole(champion, activeRole, yearSlice)
+      ? activeRole
+      : championHighestRole(champion, yearSlice)
     updateCurrentDraft([...currentDraft, {
       championKey: champion.key,
       championName: champion.name,
       side: nextSlot.side,
       action: nextSlot.action,
-      ...(nextSlot.action === 'pick' ? { role: championDefaultRole(champion, yearSlice) } : {}),
+      ...(nextSlot.action === 'pick' ? { role: assignedRole } : {}),
     }])
+    setSearch('')
+    setActiveRole('ALL')
+    setHoveredChampion(null)
   }
 
-  function cyclePickRole(index: number) {
+  function chooseChampionByKey(championKey: string) {
+    const champion = champions.find((item) => item.key === championKey)
+    if (champion) chooseChampion(champion)
+  }
+
+  function setPickRole(index: number, nextRole: Role | 'TBD') {
     const action = currentDraft[index]
     if (!action || action.action !== 'pick') return
-    const roleOptions: (Role | 'TBD')[] = [...roles, 'TBD']
     const currentRole = action.role ?? 'TBD'
-    const currentIndex = roleOptions.indexOf(currentRole)
-    const nextRole = roleOptions[(currentIndex + 1) % roleOptions.length]
+    if (currentRole === nextRole) return
     const otherIndex = currentDraft.findIndex((candidate, candidateIndex) =>
       candidateIndex !== index && candidate.action === 'pick' && candidate.side === action.side
         && (candidate.role ?? 'TBD') === nextRole)
@@ -489,10 +581,11 @@ function App() {
   }
 
   function markWinner(side: Side) {
+    const winnerIdentity = teamIdentityForSide(side)
     setGameWinners((current) => {
       const next = { ...current }
-      if (next[activeGame] === side) delete next[activeGame]
-      else next[activeGame] = side
+      if (next[activeGame] === winnerIdentity) delete next[activeGame]
+      else next[activeGame] = winnerIdentity
       return next
     })
   }
@@ -667,6 +760,7 @@ function App() {
                             className={`side-option side-option-${side.toLowerCase()} ${firstPickingSide === side ? 'is-selected' : ''}`}
                             key={side}
                             type="button"
+                            disabled={currentDraft.length > 0}
                             onClick={() => chooseFirstSide(side)}
                             aria-pressed={firstPickingSide === side}
                           >
@@ -713,8 +807,8 @@ function App() {
                   </div>
                   <div className="matchup-record-pair">
                     {([
-                      { side: 'Blue' as const, team: teamA },
-                      { side: 'Red' as const, team: teamB },
+                      { side: 'Blue' as const, team: currentBlueTeam },
+                      { side: 'Red' as const, team: currentRedTeam },
                     ]).map(({ side, team }) => {
                       const record = team?.matchupRecord?.[yearSlice]
                       const figures = record ? [
@@ -785,8 +879,8 @@ function App() {
                 >
                   <div className="pick-habits-pair">
                     {([
-                      { side: 'Blue' as const, team: teamA },
-                      { side: 'Red' as const, team: teamB },
+                      { side: 'Blue' as const, team: currentBlueTeam },
+                      { side: 'Red' as const, team: currentRedTeam },
                     ]).map(({ side, team }) => {
                       const baseMatrix = matrixForTeam(team, yearSlice)
                       const matrix = matrixForBucket(team, yearSlice, gameNumberBucket)
@@ -879,8 +973,8 @@ function App() {
                 <ObjectiveOdds
                   data={data?.objectives ?? null}
                   yearSlice={yearSlice}
-                  blueTeam={teamAId ? { id: teamAId, name: teamNameForSide('Blue') } : null}
-                  redTeam={teamBId ? { id: teamBId, name: teamNameForSide('Red') } : null}
+                  blueTeam={currentBlueTeam ? { id: currentBlueTeam.id, name: currentBlueTeam.name } : null}
+                  redTeam={currentRedTeam ? { id: currentRedTeam.id, name: currentRedTeam.name } : null}
                 />
               </div>
 
@@ -914,8 +1008,8 @@ function App() {
                 >
                   <div className="slice3-team-columns">
                     {([
-                      { side: 'Blue' as const, team: teamA },
-                      { side: 'Red' as const, team: teamB },
+                      { side: 'Blue' as const, team: currentBlueTeam },
+                      { side: 'Red' as const, team: currentRedTeam },
                     ]).map(({ side, team }) => {
                       const teamStats = team ? data?.slice3?.[yearSlice].teams[team.id] : undefined
                       return (
@@ -974,6 +1068,7 @@ function App() {
                       'Each row shows the pair’s games and win rate together in the selected year filter, beside the league baseline.',
                       'Synergy checks whether the pair did better or worse than the two champions’ usual individual edges added together.',
                       `Low-game synergy is pulled toward 0% using ${data?.slice3?.meta.hyperparameters.m_syn ?? 10} shrinkage games.`,
+                      `Only pairs on the checked Patch ${data?.slice3?.meta.verified_duos_patch ?? '26.24'} kit-synergy whitelist appear; pro outcomes are descriptive, with SoloQ cross-check pending.`,
                     ],
                   }}
                   headerAction={(
@@ -994,11 +1089,14 @@ function App() {
                 >
                   <div className="slice3-team-columns">
                     {([
-                      { side: 'Blue' as const, team: teamA },
-                      { side: 'Red' as const, team: teamB },
+                      { side: 'Blue' as const, team: currentBlueTeam },
+                      { side: 'Red' as const, team: currentRedTeam },
                     ]).map(({ side, team }) => {
                       const teamStats = team ? data?.slice3?.[yearSlice].teams[team.id] : undefined
-                      const duos = teamStats?.duos[duoCategory] ?? []
+                      const duoGamesFloor = yearSlice === 'all' ? 6 : 4
+                      const duos = (teamStats?.verified_duos?.[duoCategory] ?? [])
+                        .filter((duo) => duo.games >= duoGamesFloor)
+                        .slice(0, 3)
                       return (
                         <section className={`slice3-team-column team-${side.toLowerCase()}`} key={side}>
                           <header className="slice3-team-heading">
@@ -1013,10 +1111,10 @@ function App() {
                           ) : !teamStats || teamStats.games === 0 ? (
                             <p className="slice3-empty">No games in {yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'}.</p>
                           ) : duos.length === 0 ? (
-                            <p className="slice3-empty">No duo records for this role pair.</p>
+                            <p className="slice3-empty">No verified duo records meet the {duoGamesFloor}-game pro sample floor for this role pair.</p>
                           ) : (
                             <ol className="slice3-duo-list">
-                              {duos.slice(0, 5).map((duo) => (
+                              {duos.map((duo) => (
                                 <li key={`${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}>
                                   <div className="slice3-duo-pair">
                                     <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key} className="slice3-duo-portrait" />
@@ -1061,21 +1159,24 @@ function App() {
 
             <section className="series-strip" aria-label="Series draft navigation">
               <div className="game-tabs" role="tablist" aria-label="Game selection">
-                {Array.from({ length: format }, (_, index) => index + 1).map((game) => (
-                  <button
-                    className={`game-tab ${activeGame === game ? 'is-active' : ''} ${gameWinners[game] ? 'has-winner' : ''}`}
-                    key={game}
-                    id={`game-tab-${game}`}
-                    type="button"
-                    role="tab"
-                    aria-selected={activeGame === game}
-                    aria-controls="draft-board-panel"
-                    onClick={() => setActiveGame(game)}
-                  >
-                    G{game}
-                    {gameWinners[game] && <small>{gameWinners[game] === 'Blue' ? 'B' : 'R'}</small>}
-                  </button>
-                ))}
+                {Array.from({ length: format }, (_, index) => index + 1).map((game) => {
+                  const winnerSide = winnerSideForGame(game)
+                  return (
+                    <button
+                      className={`game-tab ${activeGame === game ? 'is-active' : ''} ${winnerSide ? 'has-winner' : ''}`}
+                      key={game}
+                      id={`game-tab-${game}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeGame === game}
+                      aria-controls="draft-board-panel"
+                      onClick={() => setActiveGame(game)}
+                    >
+                      G{game}
+                      {winnerSide && <small>{winnerSide[0]}</small>}
+                    </button>
+                  )
+                })}
               </div>
               <div className="score-stepper" role="group" aria-label={`Series score Blue ${blueScore}, Red ${redScore}`}>
                 {sides.map((side) => (
@@ -1088,7 +1189,7 @@ function App() {
                     <button
                       className={`score-winner-button winner-${side.toLowerCase()}`}
                       type="button"
-                      aria-pressed={gameWinners[activeGame] === side}
+                      aria-pressed={gameWinners[activeGame] === teamIdentityForSide(side)}
                       onClick={() => markWinner(side)}
                     >
                       {side.toUpperCase()} WON G{activeGame}
@@ -1107,14 +1208,90 @@ function App() {
                     {seriesComplete ? 'SERIES COMPLETE' : 'ELIMINATION GAME'}
                   </span>
                 )}
+                <div className="series-game-settings" role="group" aria-label={`G${activeGame} side and first-pick settings`}>
+                  <button
+                    className={`game-side-swap ${gameSideSwapped ? 'is-selected' : ''}`}
+                    type="button"
+                    aria-pressed={gameSideSwapped}
+                    disabled={currentDraft.length > 0}
+                    title={currentDraft.length > 0 ? 'Reset this game before changing its sides' : 'Swap the teams assigned to Blue and Red for this game'}
+                    onClick={toggleGameSides}
+                  >
+                    Swap Sides (Blue ↔ Red)
+                  </button>
+                  <div className="game-first-pick" role="group" aria-label={`G${activeGame} first pick side`}>
+                    <span>First Pick:</span>
+                    {sides.map((side) => (
+                      <button
+                        className={`game-first-pick-option side-option-${side.toLowerCase()} ${firstPickingSide === side ? 'is-selected' : ''}`}
+                        key={side}
+                        type="button"
+                        aria-pressed={firstPickingSide === side}
+                        disabled={currentDraft.length > 0}
+                        title={currentDraft.length > 0 ? 'Reset this game before changing first pick' : `Set G${activeGame} first pick to ${side}`}
+                        onClick={() => chooseFirstSide(side)}
+                      >
+                        {side}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             </section>
 
             <div className="cockpit-layout">
+              <LiveContextStrip
+                champions={champions}
+                blueTeam={currentBlueTeam}
+                redTeam={currentRedTeam}
+                slice3={data?.slice3 ?? null}
+                yearSlice={yearSlice}
+                currentDraft={currentDraft}
+                nextSlot={nextSlot}
+                turnIndex={currentDraft.length}
+                firstPickingSide={firstPickingSide}
+                lockedChampionKeys={lockedChampionKeys}
+                activeRole={activeRole}
+                responseMode={responseMode}
+                onResponseModeChange={setResponseMode}
+                onChampionAction={chooseChampionByKey}
+                hoveredChampion={hoveredChampion}
+              />
+              <div
+                className={`fearless-lock-row ${lockedChampionDetails.length ? 'has-locks' : 'is-empty'}`}
+                aria-label={`${lockedChampionDetails.length} champions locked from previous games`}
+              >
+                {lockedChampionDetails.length === 0 ? (
+                  <span className="fearless-lock-empty-label">NO PRIOR-GAME LOCKS · G{activeGame}</span>
+                ) : (
+                  <>
+                    <span className="fearless-lock-label">FEARLESS LOCKED</span>
+                    <div className="fearless-lock-icons">
+                      {lockedChampionDetails.map(({ key, game, champion }) => {
+                        const name = champion?.name ?? key
+                        const lockTitle = `${name} · Locked G${game}`
+                        return (
+                          <span className="fearless-lock-icon" key={key} title={lockTitle} aria-label={lockTitle}>
+                            <ChampionPortrait name={name} championKey={key} className="locked-champion-portrait" title={lockTitle} />
+                          </span>
+                        )
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
               <div className="cockpit-left-column">
                 <Panel
                   title="Pick / Ban Board"
                   className="draft-board-panel"
+                  infoTip={{
+                    metric: 'Board draft sequence',
+                    lines: [
+                      'BP1 bans B1–B6 → picks P1, P2/P3, P4/P5, P6 → BP2 bans B7–B10 → picks P7, P8/P9, P10.',
+                      `First Selection is ${firstPickingSide}: first side P1, second side P2/P3, first side P4/P5, second side P6, second side P7, first side P8/P9, second side P10. Side identity never implies pick priority.`,
+                      'P6 → BP2 → P7 has no immediate opposing pick reply. The active slot color shows whose turn it is.',
+                    ],
+                  }}
                   headerAction={(
                     <div className="board-header-tools">
                       <span className="board-progress">{currentDraft.length}/{draftSlots.length}</span>
@@ -1123,19 +1300,6 @@ function App() {
                     </div>
                   )}
                 >
-                  <div className="draft-order-ribbon" aria-label="Complete draft order">
-                    {draftDisplaySlots.map((slot, position) => (
-                      <span
-                        className={`draft-order-step team-${slot.side.toLowerCase()} ${slot.action === 'ban' ? 'order-ban' : 'order-pick'} ${slot.index === currentDraft.length ? 'is-current' : ''} ${position === 0 || slot.phase !== draftDisplaySlots[position - 1].phase ? 'starts-phase' : ''}`}
-                        key={slot.index}
-                        title={`Turn ${slot.turnNumber}: ${slot.side} ${slot.action}${slot.sideActionNumber}`}
-                      >
-                        {slot.action === 'ban' && <i aria-hidden="true">⊘</i>}
-                        <b>{slot.side[0]}{slot.sideActionNumber}</b>
-                      </span>
-                    ))}
-                  </div>
-
                   <div className="draft-board" id="draft-board-panel" role="tabpanel" aria-labelledby={`game-tab-${activeGame}`}>
                     <div className="team-axis-columns" aria-label="Team draft slots">
                       {sides.map((side) => (
@@ -1146,8 +1310,8 @@ function App() {
                           </h3>
                           <div className="team-ban-row" aria-label={`${side} bans`}>
                             {[
-                              { phase: 'BAN PHASE 1', label: 'BANS 1–3' },
-                              { phase: 'BAN PHASE 2', label: 'BANS 4–5' },
+                              { phase: 'BAN PHASE 1', label: 'BP1 · Bans 1–3' },
+                              { phase: 'BAN PHASE 2', label: 'BP2 · Bans 4–5' },
                             ].map(({ phase, label }) => (
                               <div className="team-ban-phase" key={phase}>
                                 <span className="ban-phase-label">{label}</span>
@@ -1157,15 +1321,26 @@ function App() {
                                     .map((slot) => {
                                       const action = currentDraft[slot.index]
                                       const isCurrent = slot.index === currentDraft.length
+                                      const phaseLabel = phase === 'BAN PHASE 1' ? 'BP1' : 'BP2'
+                                      const banTitle = `${phaseLabel} · ${action?.championName ?? 'Empty ban slot'}`
                                       return (
                                         <div
-                                          className={`ban-chip ${action ? 'has-ban' : ''} ${isCurrent ? `is-current team-${side.toLowerCase()}` : ''}`}
+                                          className={`ban-chip ${action ? 'has-ban' : ''} ${isCurrent ? `is-current team-${side.toLowerCase()}` : ''} ${slot.index > currentDraft.length ? 'is-future' : ''}`}
                                           key={slot.index}
-                                          title={`Turn ${slot.turnNumber}: ${side} ban${action ? ` · ${action.championName}` : ''}`}
+                                          title={banTitle}
+                                          aria-label={banTitle}
+                                          onMouseEnter={() => action && handleChampionHover({ key: action.championKey, name: action.championName })}
+                                          onMouseLeave={() => setHoveredChampion(null)}
                                         >
-                                          <small>{String(slot.turnNumber).padStart(2, '0')}</small>
-                                          <span className="ban-chip-mark" aria-hidden="true">⊘</span>
-                                          <span className="ban-chip-name">{action?.championName ?? '—'}</span>
+                                          <small className="slot-step-number">{slot.sideActionNumber}</small>
+                                          {action
+                                            ? <ChampionPortrait
+                                              name={action.championName}
+                                              championKey={action.championKey}
+                                              className="ban-champion-portrait"
+                                              title={banTitle}
+                                            />
+                                            : <span className="ban-empty-portrait" aria-hidden="true">{isCurrent ? 'BAN' : '—'}</span>}
                                         </div>
                                       )
                                     })}
@@ -1175,87 +1350,62 @@ function App() {
                           </div>
 
                           <div className="pick-card-list" aria-label={`${side} picks`}>
-                            {pickDisplaySlots.filter((slot) => slot.side === side).map((slot) => {
-                              const action = currentDraft[slot.index]
-                              const isCurrent = slot.index === currentDraft.length
-                              return (
-                                <div className="pick-slot-wrap" key={slot.index}>
-                                  {slot.sideActionNumber === 4 && (
-                                    <div className="pick-phase-divider"><span>PICK PHASE 2</span></div>
-                                  )}
-                                  <article className={`pick-card ${action ? 'has-pick' : ''} ${isCurrent ? `is-current team-${side.toLowerCase()}` : ''}`}>
-                                    {action
-                                      ? <ChampionPortrait name={action.championName} championKey={action.championKey} className="pick-champion-portrait" />
-                                      : <span className="champion-portrait pick-champion-portrait pick-portrait-empty" aria-hidden="true">—</span>}
-                                    <div className="pick-card-copy">
-                                      <strong className="pick-champion-name">{action?.championName ?? (isCurrent ? 'On the clock' : 'Awaiting pick')}</strong>
-                                      {action?.action === 'pick' && (
-                                        <button
-                                          className={`pick-role-badge ${action.role === 'TBD' || !action.role ? 'is-tbd' : ''}`}
-                                          type="button"
-                                          onClick={() => cyclePickRole(slot.index)}
-                                          title="Click to cycle roles; an occupied role swaps with that slot"
-                                          aria-label={`${action.championName} assigned ${action.role ?? 'TBD'}; click to cycle or swap role`}
-                                        >
-                                          {action.role ?? 'TBD'}
-                                        </button>
+                            <div className="pick-phase-label">Pick Phase 1 (1–3)</div>
+                            {simultaneousPickGroups(pickDisplaySlots.filter((slot) => slot.side === side)).map((group) => (
+                              <div
+                                className={`pick-double-group team-${side.toLowerCase()} ${group.length > 1 ? 'is-simultaneous' : ''} ${group.some((slot) => slot.index === currentDraft.length) ? 'has-active-target' : ''}`}
+                                key={group.map((slot) => slot.pickNumber).join('-')}
+                              >
+                                {group.map((slot) => {
+                                  const action = currentDraft[slot.index]
+                                  const isCurrent = slot.index === currentDraft.length
+                                  const isFuture = slot.index > currentDraft.length
+                                  const stepLabel = pickStepLabel(slot.pickNumber)
+                                  return (
+                                    <div className="pick-slot-wrap" key={slot.index}>
+                                      {slot.sideActionNumber === 4 && (
+                                        <div className="pick-phase-divider"><span>Pick Phase 2 (4–5)</span></div>
                                       )}
+                                      <article
+                                        className={`pick-card ${action ? 'has-pick' : ''} ${isCurrent ? `is-current team-${side.toLowerCase()}` : ''} ${isFuture ? 'is-future' : ''} ${group.length > 1 ? 'is-simultaneous-slot' : ''} ${isCurrent && group.length > 1 ? 'is-click-target' : ''}`}
+                                        onMouseEnter={() => action && handleChampionHover({ key: action.championKey, name: action.championName })}
+                                        onMouseLeave={() => setHoveredChampion(null)}
+                                      >
+                                        <small className="slot-step-number">{stepLabel}</small>
+                                        {action
+                                          ? <ChampionPortrait name={action.championName} championKey={action.championKey} className="pick-champion-portrait" />
+                                          : <span className="champion-portrait pick-champion-portrait pick-portrait-empty" aria-hidden="true">{isCurrent ? 'PICK' : '—'}</span>}
+                                        <div className="pick-card-copy">
+                                          <strong className="pick-champion-name">{action?.championName ?? (isCurrent ? 'On the clock' : 'Awaiting pick')}</strong>
+                                          {action?.action === 'pick' && (
+                                            <select
+                                              className={`pick-role-badge ${action.role === 'TBD' || !action.role ? 'is-tbd' : ''}`}
+                                              value={action.role ?? 'TBD'}
+                                              onChange={(event) => setPickRole(slot.index, event.target.value as Role | 'TBD')}
+                                              title="Choose a role; an occupied role swaps with that slot"
+                                              aria-label={`${action.championName} assigned ${action.role ?? 'TBD'}; choose or swap role`}
+                                            >
+                                              {roles.map((role) => <option key={role} value={role}>{role}</option>)}
+                                              <option value="TBD">TBD</option>
+                                            </select>
+                                          )}
+                                        </div>
+                                        <div className="pick-card-turn">
+                                          <span>TURN {String(slot.turnNumber).padStart(2, '0')}</span>
+                                          <strong>{side[0]}{slot.sideActionNumber}</strong>
+                                        </div>
+                                      </article>
                                     </div>
-                                    <div className="pick-card-turn">
-                                      <span>TURN {String(slot.turnNumber).padStart(2, '0')}</span>
-                                      <strong>{side[0]}{slot.sideActionNumber}</strong>
-                                    </div>
-                                  </article>
-                                </div>
-                              )
-                            })}
+                                  )
+                                })}
+                              </div>
+                            ))}
                           </div>
                         </section>
                       ))}
                     </div>
                   </div>
 
-                  <div className="fearless-lock-row" aria-label={`${lockedChampionKeys.size} champions locked from previous games`}>
-                    <span className="fearless-lock-label">FEARLESS LOCKED</span>
-                    {lockedChampionDetails.length === 0 ? (
-                      <span className="lock-empty-hint">No previous-game picks</span>
-                    ) : (
-                      <div className="fearless-role-groups">
-                        {lockedRoleGroups.map(({ role, champions: roleChampions }) => (
-                          <div className="fearless-role-group" key={role} aria-label={`${role} locked champions`}>
-                            <span>{role}:</span>
-                            <div className="fearless-role-icons">
-                              {roleChampions.map(({ key, game, champion, roleLabel }) => {
-                                const name = champion?.name ?? key
-                                const lockTitle = `${name} · Locked G${game} · ${roleLabel}`
-                                return (
-                                  <span className="fearless-lock-icon" key={key} title={lockTitle}>
-                                    <ChampionPortrait name={name} championKey={key} className="locked-champion-portrait" title={lockTitle} />
-                                  </span>
-                                )
-                              })}
-                            </div>
-                          </div>
-                        ))}
-                        {flexLockedChampions.length > 0 && (
-                          <div className="fearless-role-group" aria-label="Flex or unassigned-role locked champions">
-                            <span>FLEX/?</span>
-                            <div className="fearless-role-icons">
-                              {flexLockedChampions.map(({ key, game, champion, roleLabel }) => {
-                                const name = champion?.name ?? key
-                                const lockTitle = `${name} · Locked G${game} · ${roleLabel}`
-                                return (
-                                    <span className="fearless-lock-icon" key={key} title={lockTitle}>
-                                      <ChampionPortrait name={name} championKey={key} className="locked-champion-portrait" title={lockTitle} />
-                                    </span>
-                                  )
-                                })}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
                 </Panel>
 
                 <Panel title="Draft Analytics" className="analytics-panel is-expanded">
@@ -1267,6 +1417,11 @@ function App() {
                     bannedChampionKeys={new Set(currentDraft
                       .filter((action) => action.action === 'ban')
                       .map((action) => action.championKey))}
+                    pickedChampionKeys={pickedChampionKeys}
+                    filledRoles={filledRolesForActiveSide}
+                    responseMode={responseMode}
+                    onResponseModeChange={setResponseMode}
+                    onChampionHover={handleChampionHover}
                   />
                 </Panel>
 
@@ -1280,16 +1435,29 @@ function App() {
               </div>
 
               <div className="cockpit-sidebar">
-                <Panel title="Champion Picker" className="champion-picker-panel">
+                <Panel
+                  title="Champion Picker"
+                  className="champion-picker-panel"
+                  headerAction={(
+                    <button
+                      className={`picker-availability-toggle ${hideUnavailable ? 'is-selected' : ''}`}
+                      type="button"
+                      aria-pressed={hideUnavailable}
+                      onClick={() => setHideUnavailable((hidden) => !hidden)}
+                    >
+                      Hide unavailable · {hideUnavailable ? 'ON' : 'OFF'}
+                    </button>
+                  )}
+                >
                   <div className={`picker-mode-banner team-${nextSlot?.side.toLowerCase() ?? 'neutral'}`}>
                     {nextSlot ? (
                       <>
-                        <strong>{nextSlot.action === 'ban' ? 'BANNING' : 'PICKING'}</strong>
+                        <strong>{nextSlot.action === 'ban' ? `Ban for ${nextSlot.side}` : `Pick for ${nextSlot.side}`}</strong>
                         <span>·</span>
                         <b>{teamNameForSide(nextSlot.side)}</b>
                         <span>·</span>
                         <span>{nextSlot.action === 'ban'
-                          ? `${nextSlot.side.toUpperCase()} BAN ${draftDisplaySlots[currentDraft.length].sideActionNumber}`
+                          ? `${draftDisplaySlots[currentDraft.length].phase === 'BAN PHASE 1' ? 'BP1' : 'BP2'} · Ban ${draftDisplaySlots[currentDraft.length].sideActionNumber}`
                           : `${nextSlot.side[0]}${draftDisplaySlots[currentDraft.length].sideActionNumber}`}</span>
                       </>
                     ) : <strong>DRAFT COMPLETE</strong>}
@@ -1315,7 +1483,7 @@ function App() {
                     <div className="champion-list-header" aria-hidden="true">
                       <span>CHAMPION</span><span>{activeRole === 'ALL' ? 'PICKS' : `${activeRole} N`}</span>
                     </div>
-                    {filteredChampions.map((champion) => {
+                    {visibleChampions.map((champion) => {
                       const usage = championPickerUsage(champion, yearSlice, activeRole)
                       const losses = usage.wins === null ? null : usage.games - usage.wins
                       const lockedGame = lockedChampionGames.get(champion.key)
@@ -1325,15 +1493,22 @@ function App() {
                       const isDisabled = !nextSlot || alreadyUsed || (nextSlot.action === 'pick' && fearlessLocked)
                       return (
                         <button
-                          className={`champion-option ${fearlessLocked && nextSlot?.action === 'pick' ? 'is-fearless-locked' : ''} ${currentAction?.action === 'pick' ? `is-picked-${currentAction.side.toLowerCase()}` : ''} ${currentAction?.action === 'ban' ? 'is-banned' : ''}`}
+                          className={`champion-option ${fearlessLocked ? 'is-fearless-locked' : ''} ${currentAction?.action === 'pick' ? `is-picked-${currentAction.side.toLowerCase()}` : ''} ${currentAction?.action === 'ban' ? 'is-banned' : ''}`}
                           type="button"
                           key={champion.key}
                           disabled={isDisabled}
                           onClick={() => chooseChampion(champion)}
+                          onMouseEnter={() => handleChampionHover({ key: champion.key, name: champion.name })}
+                          onMouseLeave={() => setHoveredChampion(null)}
+                          onFocus={() => handleChampionHover({ key: champion.key, name: champion.name })}
+                          onBlur={() => setHoveredChampion(null)}
                           aria-label={`${champion.name}, ${usage.games} games in selected slice${usage.wins === null ? '' : `, ${usage.wins} wins and ${losses} losses`}${currentAction ? `, ${currentAction.action === 'pick' ? `picked by ${currentAction.side}` : 'banned this game'}` : ''}${fearlessLocked ? `, hard fearless locked from game ${lockedGame}` : ''}`}
                         >
                           <span className="champion-option-main">
-                            <ChampionPortrait name={champion.name} championKey={champion.key} className="picker-champion-portrait" />
+                            <span className="picker-portrait-wrap">
+                              <ChampionPortrait name={champion.name} championKey={champion.key} className="picker-champion-portrait" />
+                              {currentAction?.action === 'ban' && <span className="picker-ban-slash" aria-hidden="true" />}
+                            </span>
                             <span className="champion-name-status">
                               <strong>{champion.name}</strong>
                               <span className="champion-status-tags">
@@ -1352,7 +1527,9 @@ function App() {
                         </button>
                       )
                     })}
-                    {!filteredChampions.length && <p className="picker-empty">No champions match this search.</p>}
+                    {!visibleChampions.length && (filteredChampions.length
+                      ? <p className="picker-empty">Unavailable champions are hidden. Search an exact name or turn off Hide unavailable.</p>
+                      : <p className="picker-empty">No champions match this search.</p>)}
                   </div>
                 </Panel>
               </div>

@@ -104,6 +104,7 @@ export type Slice3Team = {
   games: number
   bans: Record<'bp1_made' | 'bp1_faced' | 'bp2_made' | 'bp2_faced', Slice3BanBucket>
   duos: Record<'JGL+MID' | 'BOT+SUP', Slice3Duo[]>
+  verified_duos?: Record<'JGL+MID' | 'BOT+SUP', Slice3Duo[]>
 }
 
 export type Slice3Matchup = Slice3ChampionRef & {
@@ -125,18 +126,32 @@ export type Slice3Blindability = Slice3ChampionRef & {
   delta_eb: number
   downside: number
   blind: number
+  observed_opponents?: number
+  total_opponents?: number
+  q_covered?: number
   top_matchups: Slice3Matchup[]
 }
 
 export type Slice3ResponseReply = Slice3ChampionRef & {
   n: number
   N: number
+  role?: Role
+  rate?: number
+  baseline_N?: number
+  baseline_rate?: number
+  lift?: number
 }
 
 export type Slice3ResponsePattern = Slice3ChampionRef & {
-  rotation: string
+  rotation?: string
+  role?: Role
   N: number
   replies: Slice3ResponseReply[]
+}
+
+export type Slice3ResponseModes = {
+  this_role_only: Slice3ResponsePattern[]
+  all_replies: Slice3ResponsePattern[]
 }
 
 export type Slice3YearSlice = {
@@ -148,12 +163,14 @@ export type Slice3YearSlice = {
   blindability: Slice3Blindability[]
   teams: Record<string, Slice3Team>
   response_patterns: Slice3ResponsePattern[]
+  response_modes?: Slice3ResponseModes
 }
 
 export type Slice3Data = {
   meta: {
     hyperparameters: { m: number; m_pair: number; m_syn: number; beta: number }
     downside_method?: string
+    verified_duos_patch?: string
   }
   all: Slice3YearSlice
   y2026: Slice3YearSlice
@@ -314,11 +331,18 @@ function isSlice3Team(value: unknown): value is Slice3Team {
   const { bans, duos, games } = value
   const banKeys = ['bp1_made', 'bp1_faced', 'bp2_made', 'bp2_faced'] as const
   const duoKeys = ['JGL+MID', 'BOT+SUP'] as const
+  const verifiedDuos = value.verified_duos
+  const verifiedDuosValid = verifiedDuos === undefined || (isRecord(verifiedDuos)
+    && duoKeys.every((key) => {
+      const rows = verifiedDuos[key]
+      return Array.isArray(rows) && rows.every(isSlice3Duo)
+    }))
   return banKeys.every((key) => {
     const bucket = bans[key]
     return isSlice3BanBucket(bucket) && bucket.games === games
   })
     && duoKeys.every((key) => Array.isArray(duos[key]) && duos[key].every(isSlice3Duo))
+    && verifiedDuosValid
 }
 
 function isSlice3Matchup(value: unknown): value is Slice3Matchup {
@@ -331,23 +355,45 @@ function isSlice3Matchup(value: unknown): value is Slice3Matchup {
 }
 
 function isSlice3Blindability(value: unknown): value is Slice3Blindability {
+  if (!isRecord(value)) return false
+  const hasCoverage = value.observed_opponents !== undefined
+    || value.total_opponents !== undefined || value.q_covered !== undefined
+  const coverageValid = !hasCoverage || (isCount(value.observed_opponents)
+    && isCount(value.total_opponents) && value.observed_opponents <= value.total_opponents
+    && isRate(value.q_covered))
   return isRecord(value) && typeof value.champion_key === 'string' && typeof value.champion_name === 'string'
     && typeof value.role === 'string' && roles.includes(value.role as Role)
     && isCount(value.games) && isCount(value.wins) && value.wins <= value.games
     && isCount(value.blue_games) && isCount(value.red_games)
     && value.blue_games + value.red_games === value.games
     && isFiniteNumber(value.delta_eb) && isFiniteNumber(value.downside) && value.downside >= 0
-    && isFiniteNumber(value.blind) && Array.isArray(value.top_matchups)
+    && isFiniteNumber(value.blind) && coverageValid && Array.isArray(value.top_matchups)
     && value.top_matchups.length <= 3 && value.top_matchups.every(isSlice3Matchup)
 }
 
-function isSlice3ResponsePattern(value: unknown): value is Slice3ResponsePattern {
-  return isRecord(value) && typeof value.champion_key === 'string'
-    && typeof value.champion_name === 'string' && typeof value.rotation === 'string'
+function isSlice3ResponsePattern(value: unknown, mode: 'legacy' | 'this_role_only' | 'all_replies'): value is Slice3ResponsePattern {
+  if (!isRecord(value)) return false
+  const shapeValid = mode === 'this_role_only'
+    ? typeof value.role === 'string' && roles.includes(value.role as Role)
+    : typeof value.rotation === 'string'
+  return typeof value.champion_key === 'string'
+    && typeof value.champion_name === 'string' && shapeValid
     && isCount(value.N) && Array.isArray(value.replies)
     && value.replies.every((reply) => isRecord(reply)
       && typeof reply.champion_key === 'string' && typeof reply.champion_name === 'string'
-      && isCount(reply.n) && isCount(reply.N) && reply.n <= reply.N && reply.N === value.N)
+      && isCount(reply.n) && isCount(reply.N) && reply.n <= reply.N && reply.N === value.N
+      && (reply.role === undefined || (typeof reply.role === 'string' && roles.includes(reply.role as Role)))
+      && (reply.rate === undefined || isRate(reply.rate))
+      && (reply.baseline_N === undefined || isCount(reply.baseline_N))
+      && (reply.baseline_rate === undefined || isRate(reply.baseline_rate))
+      && (reply.lift === undefined || isFiniteNumber(reply.lift)))
+}
+
+function isSlice3ResponseModes(value: unknown): value is Slice3ResponseModes {
+  return isRecord(value) && Array.isArray(value.this_role_only)
+    && value.this_role_only.every((pattern) => isSlice3ResponsePattern(pattern, 'this_role_only'))
+    && Array.isArray(value.all_replies)
+    && value.all_replies.every((pattern) => isSlice3ResponsePattern(pattern, 'all_replies'))
 }
 
 function isSlice3YearSlice(value: unknown): value is Slice3YearSlice {
@@ -356,7 +402,9 @@ function isSlice3YearSlice(value: unknown): value is Slice3YearSlice {
     || !isRate(value.league_baseline) || !isRecord(value.baselines)
     || !Array.isArray(value.blindability) || !value.blindability.every(isSlice3Blindability)
     || !isRecord(value.teams) || !Object.values(value.teams).every(isSlice3Team)
-    || !Array.isArray(value.response_patterns) || !value.response_patterns.every(isSlice3ResponsePattern)) return false
+    || !Array.isArray(value.response_patterns)
+    || !value.response_patterns.every((pattern) => isSlice3ResponsePattern(pattern, 'legacy'))
+    || (value.response_modes !== undefined && !isSlice3ResponseModes(value.response_modes))) return false
   const baselines = value.baselines
   return (['Blue', 'Red'] as const).every((side) => {
     const baseline = baselines[side]

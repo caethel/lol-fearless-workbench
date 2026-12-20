@@ -16,6 +16,7 @@ export type Slice3PickChoice = {
   side: 'Blue' | 'Red'
   rotation: string
   label: string
+  role?: Role
 }
 
 type Slice3AnalyticsProps = {
@@ -24,6 +25,11 @@ type Slice3AnalyticsProps = {
   currentPicks: Slice3PickChoice[]
   lockedChampions: Record<string, number>
   bannedChampionKeys: Set<string>
+  pickedChampionKeys: Set<string>
+  filledRoles: Set<Role>
+  responseMode: 'this_role_only' | 'all_replies'
+  onResponseModeChange: (mode: 'this_role_only' | 'all_replies') => void
+  onChampionHover: (champion: { key: string; name: string } | null) => void
 }
 
 const chart = { width: 640, height: 400, left: 58, right: 18, top: 32, bottom: 70 }
@@ -135,6 +141,9 @@ function BlindabilityScatter({
   downsideMethod,
   lockedChampions,
   bannedChampionKeys,
+  pickedChampionKeys,
+  filledRoles,
+  onChampionHover,
 }: {
   data: Slice3YearSlice | null
   yearSlice: YearSlice
@@ -142,23 +151,33 @@ function BlindabilityScatter({
   downsideMethod?: string
   lockedChampions: Record<string, number>
   bannedChampionKeys: Set<string>
+  pickedChampionKeys: Set<string>
+  filledRoles: Set<Role>
+  onChampionHover: (champion: { key: string; name: string } | null) => void
 }) {
   const [selectedId, setSelectedId] = useState('')
   const [hoveredId, setHoveredId] = useState('')
   const [selectedRole, setSelectedRole] = useState<Role>('MID')
   const [showLowSample, setShowLowSample] = useState(false)
+  const [showUnavailable, setShowUnavailable] = useState(false)
   const rolePoints = useMemo(() => (data?.blindability ?? [])
     .filter((point) => point.role === selectedRole), [data, selectedRole])
+  const unavailablePoints = rolePoints.filter((point) => bannedChampionKeys.has(point.champion_key)
+    || lockedChampions[point.champion_key] !== undefined || pickedChampionKeys.has(point.champion_key)
+    || filledRoles.has(point.role))
+  const availableRolePoints = showUnavailable ? rolePoints : rolePoints.filter((point) =>
+    !bannedChampionKeys.has(point.champion_key) && lockedChampions[point.champion_key] === undefined
+    && !pickedChampionKeys.has(point.champion_key) && !filledRoles.has(point.role))
   const minGames = yearSlice === 'all' ? 15 : 5
-  const lowSamplePoints = rolePoints.filter((point) => point.games < minGames)
+  const lowSamplePoints = availableRolePoints.filter((point) => point.games < minGames)
   const points = showLowSample
-    ? rolePoints
-    : rolePoints.filter((point) => point.games >= minGames)
+    ? availableRolePoints
+    : availableRolePoints.filter((point) => point.games >= minGames)
   const railMinGames = yearSlice === 'all' ? 20 : 8
-  const strictRailPicks = rolePoints.filter((point) => point.games >= railMinGames)
+  const strictRailPicks = availableRolePoints.filter((point) => point.games >= railMinGames)
   const useScatterRailFallback = strictRailPicks.length < 6
   const railPicks = useScatterRailFallback
-    ? rolePoints.filter((point) => point.games >= minGames)
+    ? availableRolePoints.filter((point) => point.games >= minGames)
     : strictRailPicks
   const blindablePicks = [...points]
     .sort((a, b) => b.blind - a.blind || b.games - a.games)
@@ -209,7 +228,7 @@ function BlindabilityScatter({
               ]}
             />
           </div>
-          <span>{data?.games.toLocaleString('en-US') ?? 0} games · {points.length} shown · {hiddenCount} low-n hidden</span>
+          <span>{data?.games.toLocaleString('en-US') ?? 0} games · {points.length} shown · {hiddenCount} low-n hidden · {!showUnavailable ? unavailablePoints.length : 0} unavailable hidden</span>
         </div>
         <small className="slice3-size-cue">Icon size = games played</small>
         <div className="slice3-chart-controls">
@@ -235,12 +254,23 @@ function BlindabilityScatter({
           >
             {showLowSample ? 'Hide' : 'Show'} low-sample ({lowSamplePoints.length})
           </button>
+          <button
+            className="slice3-low-sample-toggle"
+            type="button"
+            aria-pressed={showUnavailable}
+            disabled={!unavailablePoints.length}
+            onClick={() => setShowUnavailable((visible) => !visible)}
+          >
+            {showUnavailable ? 'Hide unavailable' : `Show unavailable (${unavailablePoints.length})`}
+          </button>
         </div>
       </div>
       {!data || rolePoints.length === 0 ? (
         <p className="slice3-empty">No blindability picks for {selectedRole} in this year filter.</p>
       ) : points.length === 0 ? (
-        <p className="slice3-empty">All {lowSamplePoints.length} {selectedRole} picks are below n={minGames}. Show low-sample to inspect them.</p>
+        <p className="slice3-empty">{!showUnavailable && unavailablePoints.length
+          ? `${unavailablePoints.length} ${selectedRole} picks are unavailable or their role is filled. Show unavailable to inspect them.`
+          : `All ${lowSamplePoints.length} ${selectedRole} picks are below n=${minGames}. Show low-sample to inspect them.`}</p>
       ) : (
         <>
           <div className="slice3-chart-layout">
@@ -274,11 +304,19 @@ function BlindabilityScatter({
               const id = pointId(point)
               const lockedGame = lockedChampions[point.champion_key]
               const banned = bannedChampionKeys.has(point.champion_key)
-              const dimmed = lockedGame !== undefined || banned
+              const picked = pickedChampionKeys.has(point.champion_key)
+              const filledRole = filledRoles.has(point.role)
+              const dimmed = lockedGame !== undefined || banned || picked || filledRole
               const size = 12 + Math.sqrt(point.games / maxGames) * 14
               const radius = size / 2
               const label = labelLayouts.get(id)
               const tooltip = `${point.champion_name} · ${point.wins}–${point.games - point.wins} W–L · Winrate vs. average (Δ_EB) ${signedPct(point.delta_eb)} · Matchup risk (Downside) ${pct(point.downside)}`
+              const unavailableLabel = [
+                banned ? 'currently banned' : '',
+                lockedGame === undefined ? '' : `locked game ${lockedGame}`,
+                picked ? 'already picked this game' : '',
+                filledRole ? `${point.role} already filled` : '',
+              ].filter(Boolean).join(', ')
               return (
                 <g
                   className={`slice3-point ${focusId === id ? 'is-selected' : ''} ${dimmed ? 'is-dimmed' : ''}`}
@@ -286,11 +324,11 @@ function BlindabilityScatter({
                   role="button"
                   tabIndex={0}
                   style={{ opacity: focusId && focusId !== id ? 0.45 : 0.35 + Math.sqrt(point.games / maxGames) * 0.65 }}
-                  aria-label={`${tooltip}${banned ? ', currently banned' : ''}${lockedGame === undefined ? '' : `, locked game ${lockedGame}`}`}
-                  onMouseEnter={() => setHoveredId(id)}
-                  onMouseLeave={() => setHoveredId('')}
-                  onFocus={() => setHoveredId(id)}
-                  onBlur={() => setHoveredId('')}
+                  aria-label={`${tooltip}${unavailableLabel ? `, ${unavailableLabel}` : ''}`}
+                  onMouseEnter={() => { setHoveredId(id); onChampionHover({ key: point.champion_key, name: point.champion_name }) }}
+                  onMouseLeave={() => { setHoveredId(''); onChampionHover(null) }}
+                  onFocus={() => { setHoveredId(id); onChampionHover({ key: point.champion_key, name: point.champion_name }) }}
+                  onBlur={() => { setHoveredId(''); onChampionHover(null) }}
                   onClick={() => setSelectedId(id)}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' || event.key === ' ') setSelectedId(id)
@@ -300,7 +338,7 @@ function BlindabilityScatter({
                   <foreignObject x={x - radius} y={y - radius} width={size} height={size}>
                     <ChampionPortrait name={point.champion_name} championKey={point.champion_key} className="slice3-dot-portrait" />
                   </foreignObject>
-                  {dimmed && <text x={x + radius - 1} y={y - radius + 5} textAnchor="middle" className="slice3-point-mark">{banned && lockedGame !== undefined ? 'B+L' : banned ? 'B' : 'L'}</text>}
+                  {dimmed && <text x={x + radius - 1} y={y - radius + 5} textAnchor="middle" className="slice3-point-mark">{banned ? 'B' : lockedGame !== undefined ? 'L' : picked ? 'P' : 'R'}</text>}
                   {label && (
                     <text
                       x={label.x}
@@ -334,18 +372,20 @@ function BlindabilityScatter({
                     const id = pointId(point)
                     const lockedGame = lockedChampions[point.champion_key]
                     const banned = bannedChampionKeys.has(point.champion_key)
-                    const unavailable = banned || lockedGame !== undefined
+                    const picked = pickedChampionKeys.has(point.champion_key)
+                    const filledRole = filledRoles.has(point.role)
+                    const unavailable = banned || lockedGame !== undefined || picked || filledRole
                     return (
                       <button
                         className={`slice3-ranked-pick ${focusId === id ? 'is-active' : ''} ${unavailable ? 'is-unavailable' : ''}`}
                         key={id}
                         type="button"
-                        onMouseEnter={() => setHoveredId(id)}
-                        onMouseLeave={() => setHoveredId('')}
-                        onFocus={() => setHoveredId(id)}
-                        onBlur={() => setHoveredId('')}
+                        onMouseEnter={() => { setHoveredId(id); onChampionHover({ key: point.champion_key, name: point.champion_name }) }}
+                        onMouseLeave={() => { setHoveredId(''); onChampionHover(null) }}
+                        onFocus={() => { setHoveredId(id); onChampionHover({ key: point.champion_key, name: point.champion_name }) }}
+                        onBlur={() => { setHoveredId(''); onChampionHover(null) }}
                         onClick={() => setSelectedId(id)}
-                        aria-label={`#${index + 1} ${point.champion_name}, ${point.wins} wins and ${point.games - point.wins} losses, winrate versus average ${signedPct(point.delta_eb)}, matchup risk ${pct(point.downside)}${banned ? ', banned' : ''}${lockedGame === undefined ? '' : `, locked game ${lockedGame}`}`}
+                        aria-label={`#${index + 1} ${point.champion_name}, ${point.wins} wins and ${point.games - point.wins} losses, winrate versus average ${signedPct(point.delta_eb)}, matchup risk ${pct(point.downside)}${banned ? ', banned' : ''}${lockedGame === undefined ? '' : `, locked game ${lockedGame}`}${picked ? ', already picked' : ''}${filledRole ? `, ${point.role} already filled` : ''}`}
                       >
                         <span className="slice3-rank-number">#{index + 1}</span>
                         <ChampionPortrait name={point.champion_name} championKey={point.champion_key} className="slice3-ranked-portrait" />
@@ -354,6 +394,8 @@ function BlindabilityScatter({
                             <strong>{point.champion_name}</strong>
                             {banned && <small className="slice3-tag-banned">BANNED</small>}
                             {lockedGame !== undefined && <small className="slice3-tag-locked">LOCKED · G{lockedGame}</small>}
+                            {picked && <small className="slice3-tag-locked">ALREADY PICKED</small>}
+                            {filledRole && <small className="slice3-tag-locked">ROLE FILLED</small>}
                           </span>
                           <span className="slice3-ranked-record">{point.wins}–{point.games - point.wins} W–L</span>
                           <span className="slice3-ranked-metrics">
@@ -418,6 +460,7 @@ function BlindabilityEvidence({
         <div><span>Δ_EB</span><strong>{pct(point.delta_eb)}</strong></div>
         <div><span>Downside</span><strong>{pct(point.downside)}</strong></div>
         <div><span>Blind</span><strong>{pct(point.blind)}</strong></div>
+        <div><span>Matchup coverage</span><strong>{point.observed_opponents ?? '—'}/{point.total_opponents ?? '—'} opponents · {point.q_covered === undefined ? '—' : pct(point.q_covered)} q covered</strong></div>
       </div>
       <div className="slice3-hard-matchups">
         <strong>Hard matchups · actual, expected, and excess counter risk vs. expected (n/N)</strong>
@@ -433,6 +476,7 @@ function BlindabilityEvidence({
       <details className="slice3-math-details">
         <summary>Show math inputs</summary>
         <p>Y = Δ_EB = Σ(y − p_base(side)) / (n + m) · X = excess counter risk vs. expected = √Σ q(e)·min(0, excess Δ)² · Blind = Δ_EB − β·Downside.</p>
+        <p>Observed matchup coverage: {point.observed_opponents ?? '—'}/{point.total_opponents ?? '—'} opponents · q_covered={point.q_covered === undefined ? 'unavailable' : pct(point.q_covered)}. Unobserved enemy pairs remain zero-weighted; q(e) is not renormalized.</p>
         <p>m={hyperparameters?.m ?? '—'} · m_pair={hyperparameters?.m_pair ?? '—'} · m_syn={hyperparameters?.m_syn ?? '—'} · β={hyperparameters?.beta ?? '—'} · Blue p_base={pct(yearData.baselines.Blue.p_base)} · Red p_base={pct(yearData.baselines.Red.p_base)}</p>
         <p>{downsideMethod ?? 'Legacy bundle: expected-centered matchup inputs are unavailable; displayed matchup deltas use the bundle’s prior definition.'}</p>
         {downsideMethod && <p>Actual Δ is the raw side-adjusted matchup mean; expected Δ is Δ_EB(c) − Δ_EB(e); excess Δ = n_pair/(n_pair + m_pair) × (actual Δ − expected Δ). Only negative excess contributes to downside, with no additional pair-game floor.</p>}
@@ -446,42 +490,95 @@ function BlindabilityEvidence({
 
 function ResponsePatterns({
   data,
+  yearSlice,
   currentPicks,
   lockedChampions,
   bannedChampionKeys,
+  pickedChampionKeys,
+  responseMode,
+  onResponseModeChange,
+  onChampionHover,
 }: {
   data: Slice3YearSlice | null
+  yearSlice: YearSlice
   currentPicks: Slice3PickChoice[]
   lockedChampions: Record<string, number>
   bannedChampionKeys: Set<string>
+  pickedChampionKeys: Set<string>
+  responseMode: 'this_role_only' | 'all_replies'
+  onResponseModeChange: (mode: 'this_role_only' | 'all_replies') => void
+  onChampionHover: (champion: { key: string; name: string } | null) => void
 }) {
   const [selectedId, setSelectedId] = useState('')
-  const patterns = data?.response_patterns ?? []
+  const [selectedResponseRole, setSelectedResponseRole] = useState<Role | null>(null)
   const selectedPick = currentPicks.find((pick) => responseId(pick.championKey, pick.rotation) === selectedId)
     ?? currentPicks[0]
   const activeId = selectedPick ? responseId(selectedPick.championKey, selectedPick.rotation) : ''
-  const pattern: Slice3ResponsePattern | undefined = selectedPick
-    ? patterns.find((row) => row.champion_key === selectedPick.championKey && row.rotation === selectedPick.rotation)
+  const rolePatterns = selectedPick
+    ? (data?.response_modes?.this_role_only ?? []).filter((row) => row.champion_key === selectedPick.championKey)
+    : []
+  const allReplies = selectedPick
+    ? (data?.response_modes?.all_replies ?? data?.response_patterns ?? []).find((row) =>
+      row.champion_key === selectedPick.championKey && row.rotation === selectedPick.rotation)
     : undefined
+  const availableResponseRoles = responseMode === 'this_role_only'
+    ? roleOptions.filter((role) => rolePatterns.some((row) => row.role === role))
+    : roleOptions.filter((role) => allReplies?.replies.some((reply) => reply.role === role))
+  const primaryResponseRole = selectedPick?.role ?? [...rolePatterns]
+    .sort((left, right) => right.N - left.N)[0]?.role
+  const activeResponseRole = selectedResponseRole && availableResponseRoles.includes(selectedResponseRole)
+    ? selectedResponseRole
+    : responseMode === 'this_role_only' && primaryResponseRole
+      ? primaryResponseRole
+      : primaryResponseRole && availableResponseRoles.includes(primaryResponseRole)
+      ? primaryResponseRole
+      : availableResponseRoles[0]
+  const liftSampleFloor = yearSlice === 'all' ? 5 : 3
+  const pattern: Slice3ResponsePattern | undefined = selectedPick
+    ? responseMode === 'this_role_only'
+      ? rolePatterns.find((row) => row.role === activeResponseRole)
+      : allReplies
+    : undefined
+  const visibleReplies = responseMode === 'this_role_only'
+    ? pattern?.replies ?? []
+    : responseMode === 'all_replies' && availableResponseRoles.length > 1 && activeResponseRole
+      ? pattern?.replies.filter((reply) => reply.role === activeResponseRole) ?? []
+      : pattern?.replies ?? []
 
   return (
     <div className="slice3-response-panel">
       <div className="slice3-response-heading">
         <div>
           <div className="slice3-info-heading">
-            <strong>Next-rotation replies</strong>
+            <strong>Response Patterns</strong>
             <InfoTip
               metric="Response Patterns"
               lines={[
-                'After a champion is picked, this shows the opponents’ most common picks on their very next turn: P1 → P2/P3, P2/P3 → P4/P5, P4/P5 → P6, P7 → P8/P9, and P8/P9 → P10.',
-                'P6 → P7 is skipped because the same team picks both, with Ban Phase 2 between them.',
-                'n/N is times that reply was picked divided by games the opponent faced this champion before a non-final reply turn.',
+                'This Role Only: after champion X is locked in role R, count the enemy pick in exact role R at any later slot. Later picks can cross the BP2 break; the denominator includes games where X was locked before the enemy locked that role.',
+                'All Replies: show picks on the very next opposing pick turn (P1→P2/P3, P2/P3→P4/P5, P4/P5→P6, P7→P8/P9, P8/P9→P10). P6 goes to Ban Phase 2 next and has no immediate pick reply.',
+                'The role switch filters same-role flex entries or All Replies role tags. Delayed P7–P10 same-role replies can reflect lane counters, BP2 bans, and team-composition needs.',
+                'n/N is reply frequency. Lift is reply rate minus P(Y) overall in the same role pool; negative lift is a muted, neutral signal.',
               ]}
             />
           </div>
           <span>{data?.games.toLocaleString('en-US') ?? 0} games · actual P1–P10 sequence</span>
         </div>
-        <span className="slice3-rotation-key">P1→P2/P3 · P2/P3→P4/P5 · P4/P5→P6 · P7→P8/P9 · P8/P9→P10</span>
+        <div className="slice3-toggle" role="group" aria-label="Response mode">
+          {([
+            ['this_role_only', 'This Role Only'],
+            ['all_replies', 'All Replies'],
+          ] as const).map(([mode, label]) => (
+            <button
+              className={responseMode === mode ? 'is-selected' : ''}
+              type="button"
+              key={mode}
+              aria-pressed={responseMode === mode}
+              onClick={() => onResponseModeChange(mode)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
       <div className="slice3-pick-chips" role="group" aria-label="Choose a current or Fearless-locked pick for reply history">
         {currentPicks.map((pick) => {
@@ -493,7 +590,9 @@ function ResponsePatterns({
               key={id}
               type="button"
               aria-pressed={activeId === id}
-              onClick={() => setSelectedId(id)}
+              onClick={() => { setSelectedId(id); setSelectedResponseRole(null) }}
+              onMouseEnter={() => onChampionHover({ key: pick.championKey, name: pick.championName })}
+              onMouseLeave={() => onChampionHover(null)}
             >
               <ChampionPortrait name={pick.championName} championKey={pick.championKey} className="slice3-chip-portrait" />
               <span>{pick.label} · {pick.championName}</span>
@@ -503,29 +602,62 @@ function ResponsePatterns({
         })}
         {!currentPicks.length && <span className="slice3-no-picks">Lock a pick or select one above to inspect historical replies.</span>}
       </div>
+      {availableResponseRoles.length > 1 && (
+        <div className="slice3-role-pills slice3-flex-role-pills" role="group" aria-label={`${selectedPick?.championName ?? 'Selected champion'} response role`}>
+          {availableResponseRoles.map((role) => (
+            <button
+              className={(activeResponseRole === role ? 'is-selected' : '')}
+              key={role}
+              type="button"
+              aria-pressed={activeResponseRole === role}
+              onClick={() => setSelectedResponseRole(role)}
+            >
+              {role}
+            </button>
+          ))}
+        </div>
+      )}
       {!data ? (
         <p className="slice3-empty">Response data unavailable in this bundle.</p>
       ) : !selectedPick ? (
-        <p className="slice3-empty">Select a current pick to see the opposing team’s next-rotation replies.</p>
-      ) : !pattern || pattern.replies.length === 0 ? (
-        <p className="slice3-empty">No historical next-rotation replies for {selectedPick.championName} in {selectedPick.rotation}.</p>
+        <p className="slice3-empty">Select a current pick to inspect its historical replies.</p>
+      ) : responseMode === 'all_replies' && selectedPick.rotation === 'P6' ? (
+        <p className="slice3-empty">Ban Phase 2 next — no immediate pick reply.</p>
+      ) : responseMode === 'this_role_only' && !data.response_modes ? (
+        <p className="slice3-empty">This Role Only is unavailable in this older bundle. Switch to All Replies for the legacy response history.</p>
+      ) : !pattern || visibleReplies.length === 0 ? (
+        <p className="slice3-empty">No historical {responseMode === 'this_role_only' ? `${activeResponseRole ?? 'same-role'} replies` : `next-turn replies in ${selectedPick.rotation}`} for {selectedPick.championName}. Eligible games · N={pattern?.N ?? 0}.</p>
       ) : (
         <div className="slice3-reply-list">
           <div className="slice3-reply-list-heading">
             <span>Reply after {selectedPick.label} · {selectedPick.championName}</span>
-            <strong>Opponent faced X: N={pattern.N}</strong>
+            <strong>Eligible games · N={pattern.N}</strong>
           </div>
-          {pattern.replies.map((reply) => {
+          {visibleReplies.map((reply, index) => {
             const lockedGame = lockedChampions[reply.champion_key]
             const banned = bannedChampionKeys.has(reply.champion_key)
+            const picked = pickedChampionKeys.has(reply.champion_key)
+            const rate = reply.rate ?? (reply.N ? reply.n / reply.N : 0)
+            const lift = reply.lift ?? (reply.baseline_rate === undefined ? undefined : rate - reply.baseline_rate)
+            const lowSample = Math.min(pattern.N, reply.N) < liftSampleFloor
             return (
-              <div className="slice3-reply-row" key={reply.champion_key}>
+              <div
+                className={`slice3-reply-row ${lift !== undefined && lift < 0 ? 'is-muted-lift' : ''}`}
+                key={`${reply.champion_key}:${reply.role ?? ''}:${index}`}
+                onMouseEnter={() => onChampionHover({ key: reply.champion_key, name: reply.champion_name })}
+                onMouseLeave={() => onChampionHover(null)}
+              >
                 <ChampionPortrait name={reply.champion_name} championKey={reply.champion_key} className="slice3-reply-portrait" />
-                <strong>{reply.champion_name}</strong>
+                <strong>{reply.champion_name}<small>{responseMode === 'this_role_only' ? activeResponseRole ?? 'ROLE —' : reply.role ?? 'ROLE —'}</small></strong>
                 <span className="slice3-reply-count">{reply.n}/{reply.N}</span>
+                <span className="slice3-reply-baseline">{pct(rate)} · base {reply.baseline_rate === undefined ? '—' : pct(reply.baseline_rate)}</span>
+                {lowSample
+                  ? <small className="slice3-low-sample-note">Low sample (&lt;{liftSampleFloor} games observed)</small>
+                  : <b className="slice3-reply-lift">{lift === undefined ? 'lift —' : `${lift > 0 ? '+' : lift < 0 ? '−' : ''}${(Math.abs(lift) * 100).toFixed(1)} pp`}</b>}
                 <span className="slice3-reply-status">
                   {banned && <small className="slice3-tag-banned">BANNED</small>}
                   {lockedGame !== undefined && <small className="slice3-tag-locked">LOCKED · G{lockedGame}</small>}
+                  {picked && <small className="slice3-tag-locked">ALREADY PICKED</small>}
                 </span>
               </div>
             )
@@ -542,6 +674,11 @@ export default function Slice3Analytics({
   currentPicks,
   lockedChampions,
   bannedChampionKeys,
+  pickedChampionKeys,
+  filledRoles,
+  responseMode,
+  onResponseModeChange,
+  onChampionHover,
 }: Slice3AnalyticsProps) {
   const [activeTab, setActiveTab] = useState<'blindability' | 'responses'>('blindability')
   const yearData = data?.[yearSlice] ?? null
@@ -576,13 +713,21 @@ export default function Slice3Analytics({
             downsideMethod={data?.meta.downside_method}
             lockedChampions={lockedChampions}
             bannedChampionKeys={bannedChampionKeys}
+            pickedChampionKeys={pickedChampionKeys}
+            filledRoles={filledRoles}
+            onChampionHover={onChampionHover}
           />
         ) : (
           <ResponsePatterns
             data={yearData}
+            yearSlice={yearSlice}
             currentPicks={currentPicks}
             lockedChampions={lockedChampions}
             bannedChampionKeys={bannedChampionKeys}
+            pickedChampionKeys={pickedChampionKeys}
+            responseMode={responseMode}
+            onResponseModeChange={onResponseModeChange}
+            onChampionHover={onChampionHover}
           />
         )}
       </div>

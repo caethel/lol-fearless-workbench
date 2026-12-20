@@ -318,6 +318,7 @@ function makeSlice3YearSlice(year: YearSlice): Slice3YearSlice {
         bp2_faced: makeBanBucket(Math.min(2, Math.floor(teamGames / 4)), 3),
       },
       duos: { 'JGL+MID': [makeDuo(0)], 'BOT+SUP': [makeDuo(2)] },
+      verified_duos: { 'JGL+MID': [], 'BOT+SUP': [] },
     }]
   })) as Slice3YearSlice['teams']
   const blindability = champions.map((champion, index) => {
@@ -342,6 +343,9 @@ function makeSlice3YearSlice(year: YearSlice): Slice3YearSlice {
       delta_eb: deltaEb,
       downside: (index % 4) * 0.004,
       blind: deltaEb - (index % 4) * 0.004,
+      observed_opponents: 6 + index % 3,
+      total_opponents: 10,
+      q_covered: 0.72 + (index % 3) * 0.06,
       top_matchups: [{
         opp: nextChampion.name,
         champion_key: nextChampion.key,
@@ -371,6 +375,45 @@ function makeSlice3YearSlice(year: YearSlice): Slice3YearSlice {
       }],
     }
   })
+  const allReplies = responsePatterns.map((pattern, index) => {
+    const reply = champions[(index + 1) % champions.length]
+    const rate = pattern.replies[0].n / pattern.N
+    const baselineRate = 0.1
+    return {
+      ...pattern,
+      replies: [{
+        ...pattern.replies[0],
+        role: reply.allowedRoles[0] as Role,
+        rate,
+        baseline_N: responseN * 10,
+        baseline_rate: baselineRate,
+        lift: rate - baselineRate,
+      }],
+    }
+  })
+  const thisRoleOnly = champions.map((champion, index) => {
+    const reply = champions[(index + 1) % champions.length]
+    const role = champion.allowedRoles[0] as Role
+    const replyRate = Math.min(responseN, Math.max(1, Math.floor(responseN * (0.25 + (index % 3) * 0.1)))) / responseN
+    const baselineRate = 0.1
+    return {
+      champion_key: champion.key,
+      champion_name: champion.name,
+      role,
+      N: responseN,
+      replies: [{
+        champion_key: reply.key,
+        champion_name: reply.name,
+        role,
+        n: Math.round(replyRate * responseN),
+        N: responseN,
+        rate: replyRate,
+        baseline_N: responseN * 10,
+        baseline_rate: baselineRate,
+        lift: replyRate - baselineRate,
+      }],
+    }
+  })
   return {
     games: baselineGames,
     incomplete_ban_games: 0,
@@ -383,6 +426,7 @@ function makeSlice3YearSlice(year: YearSlice): Slice3YearSlice {
     blindability,
     teams: teamData,
     response_patterns: responsePatterns,
+    response_modes: { this_role_only: thisRoleOnly, all_replies: allReplies },
   }
 }
 

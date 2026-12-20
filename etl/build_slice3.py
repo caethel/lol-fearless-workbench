@@ -48,6 +48,7 @@ DOWNSIDE_METHOD = (
     "Downside = sqrt(sum(q(e) * min(0, excess_delta)^2))."
 )
 DUO_ROLES = {"JGL+MID": ("JGL", "MID"), "BOT+SUP": ("BOT", "SUP")}
+VERIFIED_DUOS_PATH = Path(__file__).with_name("verified_duos.json")
 ROTATIONS = (
     ("P1", (0,), (1, 2)),
     ("P2-P3", (1, 2), (3, 4)),
@@ -56,6 +57,50 @@ ROTATIONS = (
     ("P8-P9", (7, 8), (9,)),
 )
 CACHE_PATH = CACHE_DIR / "slice3_drafts.pkl"
+
+
+def load_verified_duos(path: Path = VERIFIED_DUOS_PATH) -> tuple[str, dict[str, set[frozenset[tuple[str, str]]]]]:
+    """Load role-specific kit-synergy pairs approved for Core Duos display."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or set(data) != {"checked_patch", "duos"}:
+        raise ValueError("Verified duos must contain only checked_patch and duos")
+    checked_patch = data["checked_patch"]
+    if not isinstance(checked_patch, str) or not isinstance(data["duos"], list):
+        raise ValueError("Verified duos require a checked_patch string and duos array")
+
+    role_categories = {frozenset(roles): category for category, roles in DUO_ROLES.items()}
+    verified: dict[str, set[frozenset[tuple[str, str]]]] = {category: set() for category in DUO_ROLES}
+    for duo in data["duos"]:
+        if not isinstance(duo, dict) or set(duo) != {"champs", "roles"}:
+            raise ValueError("Each verified duo must contain only champs and roles")
+        champs, roles = duo["champs"], duo["roles"]
+        if (not isinstance(champs, list) or len(champs) != 2 or not all(isinstance(champ, str) for champ in champs)
+                or not isinstance(roles, list) or len(roles) != 2 or not all(role in ROLES for role in roles)):
+            raise ValueError("Each verified duo requires two champion names and two valid roles")
+        category = role_categories.get(frozenset(roles))
+        if category is None:
+            continue
+        verified[category].add(frozenset(
+            (normalize_name(champ), role) for champ, role in zip(champs, roles)
+        ))
+    return checked_patch, verified
+
+
+def select_verified_duos(
+    duo_rows: list[dict[str, Any]],
+    category: str,
+    verified_duos: dict[str, set[frozenset[tuple[str, str]]]],
+) -> list[dict[str, Any]]:
+    """Return the three most-played whitelisted pairs, matching each champ to its role."""
+    if category not in DUO_ROLES:
+        raise ValueError(f"Unknown duo category: {category}")
+    role_a, role_b = DUO_ROLES[category]
+    eligible = [row for row in duo_rows if frozenset((
+        (normalize_name(row["champion_a"]["champion_name"]), role_a),
+        (normalize_name(row["champion_b"]["champion_name"]), role_b),
+    )) in verified_duos.get(category, set())]
+    eligible.sort(key=lambda row: (-row["games"], -row["wins"], row["champion_a"]["champion_name"]))
+    return eligible[:3]
 
 
 def empirical_bayes_delta(residual_sum: float, games: int, m: float) -> float:
@@ -124,8 +169,14 @@ def _validate_game_record(game: dict[str, Any]) -> None:
         raise ValueError(f"Draft picks must be unique in {game.get('key')}")
 
 
-def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = None) -> dict[str, Any]:
+def aggregate_year_slice(
+    game_records: list[dict[str, Any]],
+    year: str | None = None,
+    verified_duos: dict[str, set[frozenset[tuple[str, str]]]] | None = None,
+) -> dict[str, Any]:
     """Aggregate a year slice from normalized, compact completed-game records."""
+    if verified_duos is None:
+        _, verified_duos = load_verified_duos()
     selected = [game for game in game_records if year is None or game["year"] == year]
     for game in selected:
         _validate_game_record(game)
@@ -158,6 +209,8 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
     })
     team_stats: dict[str, dict[str, Any]] = {}
     response_stats: dict[tuple[str, str], dict[str, Any]] = {}
+    this_role_response_stats: dict[tuple[str, str], dict[str, Any]] = {}
+    role_pick_counts: dict[str, Counter[str]] = defaultdict(Counter)
 
     def team_bucket(team_id: str, team_name: str) -> dict[str, Any]:
         if team_id not in team_stats:
@@ -176,6 +229,10 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
     residual_by_game_team: dict[tuple[str, str], float] = {}
     for game in selected:
         teams_by_id = {team["team_id"]: team for team in game["teams"]}
+        role_by_pick = {
+            (team["team_id"], pick["key"]): pick["role"]
+            for team in game["teams"] for pick in team["picks"]
+        }
         for team in game["teams"]:
             team_id = team["team_id"]
             won = int(game["winner_team_id"] == team_id)
@@ -200,6 +257,12 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
                         item["n"] += 1
 
             by_role = {pick["role"]: pick for pick in team["picks"]}
+            for pick in team["picks"]:
+                role_pick_counts[pick["role"]][pick["key"]] += 1
+                this_role_response_stats.setdefault((pick["key"], pick["role"]), {
+                    "champion_key": pick["key"], "champion_name": pick["name"],
+                    "role": pick["role"], "N": 0, "replies": {},
+                })
             opponent = teams_by_id[next(other for other in teams_by_id if other != team_id)]
             opponent_by_role = {pick["role"]: pick for pick in opponent["picks"]}
             for role, pick in by_role.items():
@@ -220,6 +283,27 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
                 pair["residual_sum"] += residual
 
         ordered_picks = game["pick_order"]
+        for source_position, source in enumerate(ordered_picks):
+            source_role = role_by_pick[(source["team_id"], source["key"])]
+            same_role_reply = next((reply for reply in ordered_picks[source_position + 1:]
+                                    if reply["team_id"] != source["team_id"]
+                                    and role_by_pick[(reply["team_id"], reply["key"])] == source_role), None)
+            if same_role_reply is None:
+                continue
+            pattern = this_role_response_stats.setdefault((source["key"], source_role), {
+                "champion_key": source["key"], "champion_name": source["name"],
+                "role": source_role, "N": 0, "replies": {},
+            })
+            pattern["N"] += 1
+            reply_key = (same_role_reply["key"], source_role)
+            item = pattern["replies"].setdefault(reply_key, {
+                "champion_key": same_role_reply["key"],
+                "champion_name": same_role_reply["name"],
+                "role": source_role,
+                "n": 0,
+            })
+            item["n"] += 1
+
         for rotation, source_positions, reply_positions in ROTATIONS:
             for position in source_positions:
                 source = ordered_picks[position]
@@ -233,8 +317,10 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
                     reply = ordered_picks[reply_position]
                     if reply["team_id"] == source["team_id"]:
                         raise ValueError(f"Next-rotation pick is not opposing in {game.get('key')}/{rotation}")
-                    item = pattern["replies"].setdefault(reply["key"], {
-                        "champion_key": reply["key"], "champion_name": reply["name"], "n": 0,
+                    reply_role = role_by_pick[(reply["team_id"], reply["key"])]
+                    item = pattern["replies"].setdefault((reply["key"], reply_role), {
+                        "champion_key": reply["key"], "champion_name": reply["name"],
+                        "role": reply_role, "n": 0,
                     })
                     item["n"] += 1
 
@@ -273,6 +359,8 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
         } if total_enemy_picks else {}
         downside = downside_score(matchup_deltas.get(key, {}), pick_shares)
         delta_eb = champion_deltas[key]
+        observed_opponents = len(matchup_deltas.get(key, {}))
+        q_covered = min(1.0, sum(pick_shares.get(opponent, 0.0) for opponent in matchup_deltas.get(key, {})))
         blindability.append({
             **{name: stats[name] for name in (
                 "champion_key", "champion_name", "role", "games", "wins", "blue_games", "red_games",
@@ -280,6 +368,9 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
             "delta_eb": delta_eb,
             "downside": downside,
             "blind": delta_eb - HYPERPARAMETERS["beta"] * downside,
+            "observed_opponents": observed_opponents,
+            "total_opponents": len(enemy_role_counts.get(role, {})),
+            "q_covered": q_covered,
             "top_matchups": [row for row in sorted(
                 (row for row in matchup_rows.get(key, []) if row["excess_delta"] < 0),
                 key=lambda row: row["excess_delta"],
@@ -317,6 +408,7 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
                 "champions": sorted(bucket["champions"].values(), key=lambda item: (-item["n"], item["champion_name"])),
             }
         duos = {}
+        verified_duo_rows = {}
         for category, entries in team["duo_accumulators"].items():
             duo_rows = []
             for row in entries.values():
@@ -338,30 +430,70 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
                         HYPERPARAMETERS["m_syn"],
                     ),
                 })
-            duos[category] = sorted(duo_rows, key=lambda row: (-row["games"], -row["wins"], row["champion_a"]["champion_name"]))[:10]
+            ranked_duos = sorted(duo_rows, key=lambda row: (-row["games"], -row["wins"], row["champion_a"]["champion_name"]))
+            duos[category] = ranked_duos[:10]
+            verified_duo_rows[category] = select_verified_duos(ranked_duos, category, verified_duos)
         serialized_teams[team_id] = {
             "id": team_id,
             "name": team["name"],
             "games": team["games"],
             "bans": bans,
             "duos": duos,
+            "verified_duos": verified_duo_rows,
         }
 
     responses = []
+    all_reply_patterns = []
     for pattern in response_stats.values():
-        replies = [
-            {**reply, "N": pattern["N"]}
-            for reply in pattern["replies"].values()
-        ]
+        replies = []
+        for reply in pattern["replies"].values():
+            baseline_n = sum(role_pick_counts[reply["role"]].values())
+            baseline_rate = role_pick_counts[reply["role"]][reply["champion_key"]] / baseline_n if baseline_n else 0.0
+            rate = reply["n"] / pattern["N"] if pattern["N"] else 0.0
+            replies.append({
+                **reply,
+                "N": pattern["N"],
+                "rate": rate,
+                "baseline_N": baseline_n,
+                "baseline_rate": baseline_rate,
+                "lift": rate - baseline_rate,
+            })
         replies.sort(key=lambda reply: (-reply["n"], reply["champion_name"]))
-        responses.append({
+        response_pattern = {
             "champion_key": pattern["champion_key"],
             "champion_name": pattern["champion_name"],
             "rotation": pattern["rotation"],
             "N": pattern["N"],
             "replies": replies[:8],
-        })
+        }
+        responses.append(response_pattern)
+        all_reply_patterns.append({**response_pattern, "replies": replies[:3]})
     responses.sort(key=lambda row: (-row["N"], row["champion_name"], row["rotation"]))
+    all_reply_patterns.sort(key=lambda row: (-row["N"], row["champion_name"], row["rotation"]))
+    this_role_patterns = []
+    for pattern in this_role_response_stats.values():
+        replies = []
+        for reply in pattern["replies"].values():
+            baseline_n = sum(role_pick_counts[reply["role"]].values())
+            baseline_rate = role_pick_counts[reply["role"]][reply["champion_key"]] / baseline_n if baseline_n else 0.0
+            rate = reply["n"] / pattern["N"] if pattern["N"] else 0.0
+            replies.append({
+                **reply,
+                "N": pattern["N"],
+                "rate": rate,
+                "baseline_N": baseline_n,
+                "baseline_rate": baseline_rate,
+                "lift": rate - baseline_rate,
+            })
+        replies.sort(key=lambda reply: (-reply["n"], reply["champion_name"]))
+        this_role_patterns.append({
+            "champion_key": pattern["champion_key"],
+            "champion_name": pattern["champion_name"],
+            "role": pattern["role"],
+            "N": pattern["N"],
+            "replies": replies[:3],
+        })
+    this_role_patterns.sort(key=lambda row: (-row["N"], row["champion_name"], row["role"]))
     side_total_games = sum(value["games"] for value in baseline_counts.values())
     side_expected_wins = sum(value["wins"] for value in baseline_counts.values())
     return {
@@ -373,15 +505,24 @@ def aggregate_year_slice(game_records: list[dict[str, Any]], year: str | None = 
         "blindability": sorted(blindability, key=lambda row: (-row["blind"], row["champion_name"], row["role"])),
         "teams": serialized_teams,
         "response_patterns": responses,
+        "response_modes": {
+            "this_role_only": this_role_patterns,
+            "all_replies": all_reply_patterns,
+        },
     }
 
 
 def aggregate_slice3(game_records: list[dict[str, Any]]) -> dict[str, Any]:
     """Build both supported temporal slices from normalized game records."""
+    verified_patch, verified_duos = load_verified_duos()
     return {
-        "meta": {"hyperparameters": dict(HYPERPARAMETERS), "downside_method": DOWNSIDE_METHOD},
-        "all": aggregate_year_slice(game_records),
-        "y2026": aggregate_year_slice(game_records, "2026"),
+        "meta": {
+            "hyperparameters": dict(HYPERPARAMETERS),
+            "downside_method": DOWNSIDE_METHOD,
+            "verified_duos_patch": verified_patch,
+        },
+        "all": aggregate_year_slice(game_records, verified_duos=verified_duos),
+        "y2026": aggregate_year_slice(game_records, "2026", verified_duos),
     }
 
 
