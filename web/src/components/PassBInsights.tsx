@@ -1,5 +1,7 @@
+import { memo, useMemo } from 'react'
 import InfoTip from './InfoTip'
 import type { Champion, Role, Side, Team, YearSlice } from '../lib/sliceData'
+import { liveBalanceReadout, type BalancePickSlot } from '../lib/liveBalance'
 import {
   BALANCE_MIN_GAMES,
   getBalanceCoefficient,
@@ -160,8 +162,8 @@ function FightTendencyCard({
   )
 }
 
-export function FightTendencyPanel({ profiles, yearSlice, teams }: FightTendencyPanelProps) {
-  const leagueAverage = getFightLeagueAverage(profiles, yearSlice)
+export const FightTendencyPanel = memo(function FightTendencyPanel({ profiles, yearSlice, teams }: FightTendencyPanelProps) {
+  const leagueAverage = useMemo(() => getFightLeagueAverage(profiles, yearSlice), [profiles, yearSlice])
   return (
     <section className="passb-fight-panel" aria-labelledby="passb-fight-title">
       <header className="passb-panel-heading">
@@ -197,37 +199,45 @@ export function FightTendencyPanel({ profiles, yearSlice, teams }: FightTendency
       {!profiles && <p className="passb-empty-note">Team profile data is unavailable; the workbench remains usable.</p>}
     </section>
   )
-}
+})
 
-type PickSlot = { champion: string; role?: Role }
 type BalanceHover = { champion: Champion; role?: Role; side: Side } | null
 
 type TeamBalanceProps = {
   blueTeam?: Team
   redTeam?: Team
-  bluePicks: PickSlot[]
-  redPicks: PickSlot[]
+  bluePicks: BalancePickSlot[]
+  redPicks: BalancePickSlot[]
   hover: BalanceHover
   profiles: TeamProfiles | null
   yearSlice: YearSlice
 }
 
-function sumModeledSlots(slots: PickSlot[], profiles: TeamProfiles | null, yearSlice: YearSlice) {
-  return slots.reduce((sum, slot) => {
-    const coefficient = getBalanceCoefficient(profiles, yearSlice, slot.champion, slot.role)
-    return coefficient
-      ? { early: sum.early + (coefficient.early_pp ?? 0), late: sum.late + (coefficient.late_pp ?? 0), modeled: sum.modeled + 1 }
-      : sum
-  }, { early: 0, late: 0, modeled: 0 })
+// eslint-disable-next-line react-refresh/only-export-components
+export function formatDirectionalPp(value: number) {
+  const magnitude = Math.abs(value).toFixed(1)
+  if (magnitude === '0.0') return '0.0 pp'
+  return value > 0 ? `← ${magnitude} pp` : `${magnitude} pp →`
 }
 
-function signedPp(value: number) {
-  const sign = value > 0 ? '+' : value < 0 ? '−' : ''
-  return `${sign}${Math.abs(value).toFixed(1)} pp`
+// eslint-disable-next-line react-refresh/only-export-components
+export function formatBalanceCaption(early: number, late: number) {
+  if (early === 0 && late === 0) return 'Balanced profile · baseline tendencies'
+  if (early !== 0 && late !== 0 && Math.sign(early) !== Math.sign(late)) {
+    const earlySide = early > 0 ? 'Blue' : 'Red'
+    const lateSide = late > 0 ? 'Blue' : 'Red'
+    return `Split profile: ${earlySide} skews 0–15m (${Math.abs(early).toFixed(1)} pp) · ${lateSide} skews 15m+ (${Math.abs(late).toFixed(1)} pp)`
+  }
+  const side = early + late > 0 ? 'Blue' : 'Red'
+  return `Both phases lean ${side} (${Math.abs(early).toFixed(1)} / ${Math.abs(late).toFixed(1)} pp · baseline tendencies)`
+}
+
+function balanceTone(value: number) {
+  return value > 0 ? 'is-blue' : value < 0 ? 'is-red' : 'is-neutral'
 }
 
 function balancePosition(value: number) {
-  return Math.max(0, Math.min(100, 50 + (value / 40) * 100))
+  return Math.max(0, Math.min(100, 50 - (value / 40) * 100))
 }
 
 function BalanceBar({ label, value, ghostValue, showGhost }: {
@@ -240,19 +250,30 @@ function BalanceBar({ label, value, ghostValue, showGhost }: {
   const ghostPosition = balancePosition(ghostValue)
   const fillLeft = Math.min(50, currentPosition)
   const fillWidth = Math.abs(currentPosition - 50)
+  const ghostLeft = Math.min(50, ghostPosition)
+  const ghostWidth = Math.abs(ghostPosition - 50)
+  const baselineLabel = formatDirectionalPp(value)
+  const previewLabel = formatDirectionalPp(ghostValue)
   return (
-    <div className="passb-balance-row">
+    <div className="passb-balance-row" aria-label={showGhost
+      ? `${label}: baseline ${baselineLabel}; preview ${previewLabel}`
+      : `${label}: ${baselineLabel}`}>
       <strong className="passb-balance-label">{label}</strong>
-      <div className="passb-balance-track" aria-label={`${label}: ${signedPp(value)}`}>
+      <div className="passb-balance-track" aria-label={`${label}: baseline ${baselineLabel}; preview ${previewLabel}`}>
         <span
-          className={`passb-balance-fill ${value < 0 ? 'is-red' : 'is-blue'}`}
+          className={`passb-balance-fill ${balanceTone(value)}`}
           style={{ left: `${fillLeft}%`, width: `${fillWidth}%` }}
         />
+        {showGhost && <span className={`passb-balance-ghost-fill ${balanceTone(ghostValue)}`}
+          style={{ left: `${ghostLeft}%`, width: `${ghostWidth}%` }} />}
         <span className="passb-balance-zero" />
         <span className="passb-balance-marker" style={{ left: `${currentPosition}%` }} />
         {showGhost && <span className="passb-balance-ghost" style={{ left: `${ghostPosition}%` }} />}
       </div>
-      <b className={`passb-balance-value ${value < 0 ? 'is-red' : 'is-blue'}`}>{signedPp(value)}</b>
+      <b className={`passb-balance-value ${balanceTone(value)}`}
+        title={showGhost ? `Baseline ${baselineLabel}; hover preview ${previewLabel}` : baselineLabel}>
+        {showGhost ? `Base ${baselineLabel.replace(' pp', '')}` : baselineLabel}
+      </b>
     </div>
   )
 }
@@ -275,16 +296,19 @@ export function LiveTeamBalance({
   profiles,
   yearSlice,
 }: TeamBalanceProps) {
-  const blue = sumModeledSlots(bluePicks, profiles, yearSlice)
-  const red = sumModeledSlots(redPicks, profiles, yearSlice)
-  const earlyValue = blue.early - red.early
-  const lateValue = blue.late - red.late
-  const hoveredCoefficient = hover
+  const balance = useMemo(() => liveBalanceReadout(bluePicks, redPicks, profiles, yearSlice),
+    [bluePicks, profiles, redPicks, yearSlice])
+  const earlyValue = balance.early
+  const lateValue = balance.late
+  const hoveredCoefficient = useMemo(() => hover
     ? getBalanceCoefficient(profiles, yearSlice, hover.champion.name, hover.role)
-    : undefined
+    : undefined, [hover, profiles, yearSlice])
   const hoverSign = hover?.side === 'Red' ? -1 : 1
   const earlyGhost = earlyValue + (hoveredCoefficient ? hoverSign * (hoveredCoefficient.early_pp ?? 0) : 0)
   const lateGhost = lateValue + (hoveredCoefficient ? hoverSign * (hoveredCoefficient.late_pp ?? 0) : 0)
+  const balanceCaption = hover
+    ? `If you pick ${hover.champion.name} (${hover.role ?? 'unknown role'}): Δ early ${formatDirectionalPp(earlyGhost - earlyValue)} · Δ late ${formatDirectionalPp(lateGhost - lateValue)}${!hoveredCoefficient ? ` · no coefficient or below ${BALANCE_MIN_GAMES} games; preview contributes 0.0 pp` : ''}`
+    : formatBalanceCaption(earlyValue, lateValue)
   const metadata = profiles?.meta
   const modelGames = profiles?.[yearSlice]?.live_team_balance?.games_used
   const featureList = metadata?.logistic_model?.features ?? metadata?.features_at_15m ?? []
@@ -303,33 +327,28 @@ export function LiveTeamBalance({
     <section className="passb-balance-panel" aria-labelledby="passb-balance-title">
       <header className="passb-panel-heading">
         <div>
-          <span className="eyebrow">BLUE − RED · {yearSlice === 'y2026' ? '2026 ONLY' : 'ALL (25–26)'}</span>
+          <span className="eyebrow">{blueTeam?.name ?? 'Blue'} vs. {redTeam?.name ?? 'Red'} · {yearSlice === 'y2026' ? '2026 ONLY' : 'ALL (25–26)'}</span>
           <div className="infotip-heading">
             <h2 id="passb-balance-title">Live Team Balance</h2>
             <InfoTip metric="Additive Live Team Balance" lines={infoLines} />
           </div>
         </div>
-        <span className="passb-balance-teams">
-          <span className="is-blue">BLUE · {blueTeam?.name ?? '—'}</span>
-          <span className="is-red">RED · {redTeam?.name ?? '—'}</span>
-        </span>
       </header>
       <div className="passb-balance-slot-counts">
-        Blue {blue.modeled}/5 slots modeled · Red {red.modeled}/5 slots modeled
+        Blue {balance.blueModeled}/5 slots modeled · Red {balance.redModeled}/5 slots modeled
+      </div>
+      <div className="passb-balance-axis-row" aria-hidden="true">
+        <span />
+        <div className="passb-balance-axis">
+          <span>← {blueTeam?.name ?? 'Blue Team'}</span><strong>0</strong><span>{redTeam?.name ?? 'Red Team'} →</span>
+        </div>
+        <span />
       </div>
       <div className="passb-balance-rows">
         <BalanceBar label="0–15m Early Lead Built" value={earlyValue} ghostValue={earlyGhost} showGhost={Boolean(hover)} />
         <BalanceBar label="15m+ Late Conversion" value={lateValue} ghostValue={lateGhost} showGhost={Boolean(hover)} />
       </div>
-      <div className="passb-balance-axis" aria-hidden="true">
-        <span>RED EDGE</span><strong>0.0 pp</strong><span>BLUE EDGE</span>
-      </div>
-      {hover && (
-        <p className="passb-balance-hover" aria-live="polite">
-          If you pick {hover.champion.name} ({hover.role ?? 'unknown role'}): Δ early {signedPp(earlyGhost - earlyValue)} · Δ late {signedPp(lateGhost - lateValue)}
-          {!hoveredCoefficient && <small> · no coefficient or below {BALANCE_MIN_GAMES} games; preview contributes 0.0 pp</small>}
-        </p>
-      )}
+      <p className="passb-balance-caption" aria-live="polite">{balanceCaption}</p>
     </section>
   )
 }

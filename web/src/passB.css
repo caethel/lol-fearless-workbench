@@ -209,20 +209,10 @@
   margin-bottom: 6px;
 }
 
-.passb-balance-teams {
-  min-width: 0;
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-  font-family: 'SFMono-Regular', Consolas, monospace;
-  font-size: 7px;
-  font-weight: 750;
-  text-align: right;
-}
-
 .passb-balance-slot-counts {
   margin-bottom: 7px;
+  color: #aab8bf;
+  font-size: 12px;
 }
 
 .passb-balance-rows {
@@ -233,14 +223,14 @@
 .passb-balance-row {
   min-width: 0;
   display: grid;
-  grid-template-columns: minmax(130px, 0.7fr) minmax(80px, 1.8fr) 70px;
+  grid-template-columns: minmax(130px, 0.7fr) minmax(80px, 1.8fr) 82px;
   align-items: center;
   gap: 9px;
 }
 
 .passb-balance-label {
   color: #c3d0d5;
-  font-size: 8px;
+  font-size: 12px;
 }
 
 .passb-balance-track {
@@ -266,13 +256,25 @@
   background: #a44752;
 }
 
+.passb-balance-ghost-fill {
+  position: absolute;
+  z-index: 1;
+  top: 1px;
+  bottom: 1px;
+  opacity: 0.38;
+}
+
+.passb-balance-ghost-fill.is-blue { background: #56b5d2; }
+.passb-balance-ghost-fill.is-red { background: #e07983; }
+
 .passb-balance-zero {
   position: absolute;
   top: 0;
   bottom: 0;
   left: 50%;
-  border-left: 1px solid #c1cdd1;
-  opacity: 0.76;
+  z-index: 3;
+  border-left: 2px solid #e6f0f3;
+  opacity: 0.95;
 }
 
 .passb-balance-marker,
@@ -300,18 +302,36 @@
 .passb-balance-value {
   color: #d4e0e4;
   font-family: 'SFMono-Regular', Consolas, monospace;
-  font-size: 8px;
+  font-size: 12px;
   text-align: right;
   white-space: nowrap;
 }
 
-.passb-balance-axis {
+.passb-balance-axis-row {
+  min-width: 0;
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
-  margin: 4px 79px 0 0;
+  grid-template-columns: minmax(130px, 0.7fr) minmax(80px, 1.8fr) 82px;
+  gap: 9px;
+  margin-bottom: 2px;
+}
+
+.passb-balance-axis {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   color: #78868d;
   font-family: 'SFMono-Regular', Consolas, monospace;
-  font-size: 6px;
+  font-size: 12px;
+}
+
+.passb-balance-axis span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.passb-balance-axis span:first-child {
+  color: #9ed7e9;
 }
 
 .passb-balance-axis strong {
@@ -320,17 +340,23 @@
 }
 
 .passb-balance-axis span:last-child {
+  color: #e29ba1;
   text-align: right;
 }
 
-.passb-balance-hover {
-  margin: 7px 0 0;
-  color: #d0dde1;
-  font-size: 8px;
-}
+.passb-balance-value.is-neutral { color: #d4e0e4; }
 
-.passb-balance-hover small {
-  color: #91a0a6;
+.passb-balance-caption {
+  flex: 0 0 20px;
+  width: 100%;
+  height: 20px;
+  margin: 0;
+  overflow: hidden;
+  color: #c5d3d9;
+  font-size: 12px;
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .passb-enemy-summary {

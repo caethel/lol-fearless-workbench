@@ -34,7 +34,7 @@ export default function FearlessStrip({ activeGame, locks, handoff }: FearlessSt
     ? [...new Set(locks.map((lock) => lock.game))].sort((a, b) => a - b).map((game) => ({ label: `G${game}`, locks: locks.filter((lock) => lock.game === game) }))
     : roles.map((role) => ({ label: role, locks: locks.filter((lock) => (lock.role ?? 'TBD') === role) }))
   return (
-    <section aria-label={`G${activeGame} Fearless lockouts`}>
+    <section className="draft-fearless-strip" aria-label={`G${activeGame} Fearless lockouts`}>
       <div className="fearless-group-toggle" role="group" aria-label="Group Fearless lockouts">
         {(['game', 'role'] as const).map((group) => (
           <button type="button" key={group} className={groupBy === group ? 'is-selected' : ''} aria-pressed={groupBy === group} onClick={() => setGroupBy(group)}>

@@ -58,78 +58,6 @@
   flex: 0 0 auto;
 }
 
-.live-context-body {
-  position: relative;
-  min-width: 0;
-  min-height: 124px;
-}
-
-.live-context-default[aria-hidden='true'] {
-  visibility: hidden;
-  pointer-events: none;
-  user-select: none;
-}
-
-.live-context-hover-overlay {
-  position: absolute;
-  z-index: 2;
-  inset: 0;
-  min-width: 0;
-  overflow: visible;
-  padding: 8px;
-  border: 1px solid #3a4b54;
-  background: #10191f;
-  box-shadow: 0 8px 18px rgb(0 0 0 / 24%);
-}
-
-.live-context-hover-title {
-  display: block;
-  margin-bottom: 7px;
-  color: #e0eaed;
-  font-size: 9px;
-  font-weight: 700;
-}
-
-.live-context-section {
-  min-width: 0;
-  display: grid;
-  gap: 6px;
-}
-
-.live-context-section > strong,
-.live-context-open-roles > strong,
-.live-context-hover-grid > div > strong {
-  color: #aab8be;
-  font-size: 8px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-}
-
-.live-context-columns,
-.live-context-hover-grid {
-  min-width: 0;
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.live-context-hover-grid {
-  align-items: start;
-}
-
-.live-context-hover-grid > div:not(.live-context-section) {
-  display: grid;
-  gap: 5px;
-  padding: 7px;
-  border: 1px solid #2d3b43;
-  background: #141d22;
-}
-
-.live-context-hover-grid > div > span,
-.live-context-hover-metric > span {
-  color: #d3dde1;
-  font-size: 9px;
-}
 
 .live-context-items {
   min-width: 0;
@@ -863,9 +791,6 @@
     max-width: 100%;
   }
 
-  .live-context-body {
-    min-height: 260px;
-  }
 
   .live-context-heading {
     align-items: flex-start;
@@ -877,10 +802,6 @@
     align-items: start;
   }
 
-  .live-context-columns,
-  .live-context-hover-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
 
   .live-context-items {
     grid-template-columns: repeat(2, minmax(0, 1fr));

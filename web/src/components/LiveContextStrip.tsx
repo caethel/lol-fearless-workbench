@@ -1,21 +1,24 @@
+import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import ChampionPortrait from './ChampionPortrait'
 import type {
   Champion,
   Role,
   Side,
+  Slice3Duo,
   Slice3ResponsePattern,
   Slice3YearSlice,
   Team,
+  RolePoolChampion,
   YearSlice,
 } from '../lib/sliceData'
 import {
-  getTeamFightProfile,
+  getBalanceCoefficient,
   normalizeChampionName,
-  type FightBucket,
   type TeamProfiles,
 } from '../lib/teamProfiles'
+import { MIN_FLEX_SHARE, rankBlindCandidates, wilsonLB } from '../lib/blindRanking'
 import { verifiedDuoPairs, verifiedDuoPatch } from '../lib/verifiedDuos'
-import { getFightTagPresentation } from './PassBInsights'
+import InfoTip from './InfoTip'
 
 export type LiveDraftAction = {
   championKey: string
@@ -37,15 +40,40 @@ type ResponseItem = {
   champion_key: string
   champion_name: string
   role?: Role
-  roleBadge?: string
   label?: string
   n: number
   N?: number
   rate?: number
-  baseline_rate?: number
   lift?: number
-  score?: number
-  scoreLabel?: string
+}
+
+type DraftSuggestion = {
+  champion_key: string
+  champion_name: string
+  role?: Role
+  basis: string
+  metric?: string
+  badges?: string[]
+  detail?: string
+  tooltip?: string
+  flexRoles?: Role[]
+}
+
+type DuoCue = {
+  label: 'Duo' | 'Steal' | 'Duo open'
+  title: string
+}
+
+type MatchBanPair = {
+  championKeys: [string, string]
+  championNames: [string, string]
+  role: Role
+  minN: number
+}
+
+type PaceSuggestionData = {
+  items: DraftSuggestion[]
+  note?: string
 }
 
 type LiveContextStripProps = {
@@ -58,19 +86,104 @@ type LiveContextStripProps = {
   currentDraft: LiveDraftAction[]
   nextSlot?: LiveDraftSlot
   turnIndex: number
-  firstPickingSide: Side
+  gameNumber: number
   lockedChampionKeys: Set<string>
-  activeRole: Role | 'ALL'
+  myTeamId: string
   responseMode: ResponseMode
   onResponseModeChange: (mode: ResponseMode) => void
   onChampionAction: (championKey: string, role?: Role) => void
-  hoveredChampion: { key: string; name: string } | null
+  onChampionHover: (champion: { key: string; name: string } | null) => void
+  onContinueToBrief: () => void
 }
 
 const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
+const META_WILSON_WEIGHT = 0.7
+const META_VOLUME_WEIGHT = 0.3
+const bp1BanInfoLines = [
+  'First pick (odd — leave 1): aim to leave one top-priority threat open so you can lock it on P1 uncontested.',
+  'Second pick (even — leave 2 or 3+): leave at least two high-priority threats open; after their P1, secure 1–2 equal/answer picks back-to-back on P2–P3.',
+  'Match bans: banning one half of a 50/50 lane handshake can invite the enemy to ban the other, shrinking effective bans for both sides and deleting that lane style.',
+  'Data note: Match ban tags reflect symmetric pro response pairs in this slice—not a manual tier list.',
+]
+
+function suggestionKey(championKey: string, role?: Role) {
+  return `${championKey}:${role ?? ''}`
+}
+
+function duoPairSignature(first: { key: string; role: Role }, second: { key: string; role: Role }) {
+  return [first, second].sort((left, right) => roles.indexOf(left.role) - roles.indexOf(right.role)
+    || left.key.localeCompare(right.key)).map(({ key, role }) => `${role}:${key}`).join('|')
+}
+
+function getSymmetricMatchBanPairs(yearData: Slice3YearSlice | null, yearSlice: YearSlice): MatchBanPair[] {
+  const sampleFloor = yearSlice === 'all' ? 8 : 4
+  const directed = new Map<string, { role: Role; sourceKey: string; sourceName: string; targetKey: string; targetName: string; n: number }>()
+  for (const pattern of yearData?.response_modes?.this_role_only ?? []) {
+    if (!pattern.role) continue
+    for (const reply of pattern.replies) {
+      const role: Role = reply.role ?? pattern.role
+      if (role !== pattern.role || reply.n < sampleFloor || reply.champion_key === pattern.champion_key) continue
+      const key = `${role}:${pattern.champion_key}:${reply.champion_key}`
+      const previous = directed.get(key)
+      if (!previous || reply.n > previous.n) directed.set(key, {
+        role,
+        sourceKey: pattern.champion_key,
+        sourceName: pattern.champion_name,
+        targetKey: reply.champion_key,
+        targetName: reply.champion_name,
+        n: reply.n,
+      })
+    }
+  }
+
+  const pairs = new Map<string, MatchBanPair>()
+  for (const edge of directed.values()) {
+    const reverse = directed.get(`${edge.role}:${edge.targetKey}:${edge.sourceKey}`)
+    if (!reverse) continue
+    const sides = [
+      { key: edge.sourceKey, name: edge.sourceName },
+      { key: edge.targetKey, name: edge.targetName },
+    ].sort((left, right) => left.key.localeCompare(right.key))
+    pairs.set(`${edge.role}:${sides[0].key}:${sides[1].key}`, {
+      championKeys: [sides[0].key, sides[1].key],
+      championNames: [sides[0].name, sides[1].name],
+      role: edge.role,
+      minN: Math.min(edge.n, reverse.n),
+    })
+  }
+  return Array.from(pairs.values()).sort((left, right) => right.minN - left.minN
+    || roles.indexOf(left.role) - roles.indexOf(right.role)
+    || left.championNames[0].localeCompare(right.championNames[0]))
+}
+
+function annotateMatchBanSuggestions(
+  items: DraftSuggestion[],
+  partners: Map<string, { championKey: string; championName: string }>,
+  banned: Set<string>,
+): DraftSuggestion[] {
+  return items.map((item) => {
+    const partner = item.role ? partners.get(suggestionKey(item.champion_key, item.role)) : undefined
+    if (!partner) return item
+    const pairedWithBanned = banned.has(partner.championKey)
+    const tooltip = pairedWithBanned
+      ? `Paired with banned ${partner.championName} — leaving ${item.champion_name} open removes its main answer`
+      : `Paired matchup with ${partner.championName} — banning one often prompts the other.`
+    return {
+      ...item,
+      badges: pairedWithBanned ? [...(item.badges ?? []), 'Match ban'] : item.badges,
+      tooltip,
+    }
+  })
+}
 
 function pct(value: number) {
   return `${(value * 100).toFixed(1)}%`
+}
+
+function signedPp(value: number | undefined) {
+  if (typeof value !== 'number') return '—'
+  const sign = value > 0 ? '+' : value < 0 ? '−' : ''
+  return `${sign}${Math.abs(value).toFixed(1)} pp`
 }
 
 function liftLabel(value: number | undefined) {
@@ -78,10 +191,6 @@ function liftLabel(value: number | undefined) {
   return `${value > 0 ? '+' : value < 0 ? '−' : ''}${(Math.abs(value) * 100).toFixed(1)} pp lift`
 }
 
-function shortFightRate(bucket: FightBucket | undefined) {
-  if (bucket?.insufficient_sample) return '<20m'
-  return typeof bucket?.rate_per_10m === 'number' ? bucket.rate_per_10m.toFixed(2) : '—'
-}
 
 function ResponseModeToggle({ mode, onChange }: {
   mode: ResponseMode
@@ -90,8 +199,8 @@ function ResponseModeToggle({ mode, onChange }: {
   return (
     <div className="slice3-toggle live-response-toggle" role="group" aria-label="Response mode">
       {([
-        ['this_role_only', 'This Role Only'],
-        ['all_replies', 'All Replies'],
+        ['this_role_only', 'This Role'],
+        ['all_replies', 'All'],
       ] as const).map(([nextMode, label]) => (
         <button
           className={mode === nextMode ? 'is-selected' : ''}
@@ -136,6 +245,22 @@ function primaryChampionRole(champion: Champion | undefined, yearSlice: YearSlic
   return roles.find((role) => champion.allowedRoles.includes(role))
 }
 
+function viableBanRoles(champion: Champion | undefined, yearSlice: YearSlice): Role[] {
+  const splits = champion?.roleSplits?.[yearSlice]
+  if (!splits) return []
+  const rankedRoles = roles.map((role) => ({ role, games: splits[role].games }))
+    .filter((entry) => entry.games > 0)
+    .sort((left, right) => right.games - left.games || roles.indexOf(left.role) - roles.indexOf(right.role))
+  const primaryRole = rankedRoles[0]?.role
+  if (!primaryRole) return []
+  const totalRoleGames = rankedRoles.reduce((total, entry) => total + entry.games, 0)
+  const secondaryGamesFloor = yearSlice === 'all' ? 5 : 2
+  return rankedRoles.filter((entry) => entry.role === primaryRole
+    || (entry.games >= secondaryGamesFloor && totalRoleGames > 0
+      && entry.games / totalRoleGames >= MIN_FLEX_SHARE))
+    .map((entry) => entry.role)
+}
+
 function getResponsePatterns(data: Slice3YearSlice | null, mode: ResponseMode): Slice3ResponsePattern[] {
   if (!data) return []
   if (mode === 'this_role_only') return data.response_modes?.this_role_only ?? []
@@ -163,10 +288,226 @@ function getReplies(
         : pattern.rotation === rotation))
   const sampleFloor = yearSlice === 'all' ? 5 : 3
   return patterns.flatMap((pattern) => pattern.replies
-    .map((reply) => ({ ...reply, role: reply.role ?? pattern.role })))
+    .map((reply) => ({ ...reply, role: reply.role ?? pattern.role, N: pattern.N })))
     .sort((left, right) => (left.N ?? 0) < sampleFloor
       ? right.n - left.n
       : (right.lift ?? 0) - (left.lift ?? 0) || right.n - left.n)
+}
+
+function DraftSuggestionColumn({
+  title,
+  headerAction,
+  items,
+  duoCues,
+  emptyMessage,
+  note,
+  action,
+  onChampionAction,
+  onChampionHover,
+}: {
+  title: string
+  headerAction?: ReactNode
+  items: DraftSuggestion[]
+  duoCues?: ReadonlyMap<string, DuoCue>
+  emptyMessage: string
+  note?: string
+  action: 'pick' | 'ban'
+  onChampionAction: (championKey: string, role?: Role) => void
+  onChampionHover: (champion: { key: string; name: string } | null) => void
+}) {
+  return (
+    <section className="draft-suggestion-column" aria-label={title}>
+      <header>
+        <h3>{title}</h3>
+        {headerAction}
+      </header>
+      {items.length ? (
+        <ol>
+          {items.map((item, index) => <DraftSuggestionRow key={`${item.champion_key}:${item.role ?? ''}:${index}`}
+            item={item} action={action} duoCue={action === 'pick' ? duoCues?.get(suggestionKey(item.champion_key, item.role)) : undefined}
+            onChampionAction={onChampionAction} onChampionHover={onChampionHover} />)}
+        </ol>
+      ) : <p className="draft-suggestion-empty">{emptyMessage}</p>}
+      {items.length > 0 && note && <p className="draft-suggestion-note">{note}</p>}
+    </section>
+  )
+}
+
+const DraftSuggestionRow = memo(function DraftSuggestionRow({
+  item,
+  action,
+  duoCue,
+  onChampionAction,
+  onChampionHover,
+}: {
+  item: DraftSuggestion
+  action: 'pick' | 'ban'
+  duoCue?: DuoCue
+  onChampionAction: (championKey: string, role?: Role) => void
+  onChampionHover: (champion: { key: string; name: string } | null) => void
+}) {
+  return (
+    <li>
+      <button
+        type="button"
+        className="draft-suggestion-card"
+        onClick={() => onChampionAction(item.champion_key, action === 'pick' ? item.role : undefined)}
+        onMouseEnter={() => onChampionHover({ key: item.champion_key, name: item.champion_name })}
+        onMouseLeave={() => onChampionHover(null)}
+        onFocus={() => onChampionHover({ key: item.champion_key, name: item.champion_name })}
+        onBlur={() => onChampionHover(null)}
+        aria-label={`${action === 'pick' ? 'Pick' : 'Ban'} ${item.champion_name}${item.role ? ` · ${item.role}` : ''} · ${item.badges?.join(' · ') ?? item.basis}${item.metric ? ` · ${item.metric}` : ''}`}
+        title={item.tooltip ?? `${item.basis}${item.metric ? ` · ${item.metric}` : ''}`}
+      >
+        <ChampionPortrait name={item.champion_name} championKey={item.champion_key} className="live-context-portrait" />
+        <span className="draft-suggestion-card-copy">
+          <span className="draft-suggestion-card-heading">
+            <strong>{item.champion_name}</strong>
+            {item.role && <b>{item.role}</b>}
+            {item.metric && !item.badges && <span>{item.metric}</span>}
+          </span>
+          <span className="draft-suggestion-card-meta">
+            <small>{item.detail ?? (item.badges?.length ? item.metric : item.basis)}</small>
+            {item.badges?.map((badge) => <span className={`draft-suggestion-badge is-${badge.toLowerCase()}`} key={badge}>{badge}</span>)}
+            {duoCue && <span className="draft-duo-cue" title={duoCue.title}>{duoCue.label}</span>}
+          </span>
+        </span>
+      </button>
+    </li>
+  )
+})
+
+function PaceSuggestionColumn({
+  initialRole,
+  openRoles,
+  suggestionsByRole,
+  duoCues,
+  onChampionAction,
+  onChampionHover,
+}: {
+  initialRole?: Role
+  openRoles: Set<Role>
+  suggestionsByRole: Map<Role, PaceSuggestionData>
+  duoCues: ReadonlyMap<string, DuoCue>
+  onChampionAction: (championKey: string, role?: Role) => void
+  onChampionHover: (champion: { key: string; name: string } | null) => void
+}) {
+  const [selectedRole, setSelectedRole] = useState<Role | undefined>(initialRole)
+  const role = selectedRole && openRoles.has(selectedRole) ? selectedRole : initialRole
+  const suggestions = role ? suggestionsByRole.get(role) : undefined
+  return (
+    <DraftSuggestionColumn
+      title="Pace"
+      headerAction={<label className="draft-pace-role">{role && role !== initialRole ? 'Manual:' : 'Inferred:'}
+        <select aria-label="Pace role" value={role ?? ''} disabled={!openRoles.size}
+          onChange={(event) => setSelectedRole(event.target.value as Role)}>
+          {Array.from(openRoles).map((openRole) => <option value={openRole} key={openRole}>{openRole}</option>)}
+        </select>
+      </label>}
+      items={suggestions?.items ?? []}
+      duoCues={duoCues}
+      emptyMessage={suggestions?.note ? `${suggestions.note} · ${role ?? 'role'}.` : role ? `No modeled Early or Late champion for ${role} in this slice.` : 'No open roles.'}
+      note={suggestions?.note}
+      action="pick"
+      onChampionAction={onChampionAction}
+      onChampionHover={onChampionHover}
+    />
+  )
+}
+
+function ComfortSuggestionColumn({
+  title,
+  initialRole,
+  openRoles,
+  suggestionsByRole,
+  duoCues,
+  onChampionAction,
+  onChampionHover,
+}: {
+  title: string
+  initialRole?: Role
+  openRoles: Set<Role>
+  suggestionsByRole: Map<Role, DraftSuggestion[]>
+  duoCues: ReadonlyMap<string, DuoCue>
+  onChampionAction: (championKey: string, role?: Role) => void
+  onChampionHover: (champion: { key: string; name: string } | null) => void
+}) {
+  const [selectedRole, setSelectedRole] = useState<Role | undefined>(initialRole)
+  const role = selectedRole && openRoles.has(selectedRole) ? selectedRole : initialRole
+  const items = role ? suggestionsByRole.get(role) ?? [] : []
+  return (
+    <DraftSuggestionColumn
+      title={title}
+      headerAction={<label className="draft-pace-role">{role && role !== initialRole ? 'Manual:' : 'Inferred:'}
+        <select aria-label={`${title} role`} value={role ?? ''} disabled={!openRoles.size}
+          onChange={(event) => setSelectedRole(event.target.value as Role)}>
+          {Array.from(openRoles).map((openRole) => <option value={openRole} key={openRole}>{openRole}</option>)}
+        </select>
+      </label>}
+      items={items}
+      duoCues={duoCues}
+      emptyMessage={role ? `No comfort pool entries for ${role}.` : 'No open roles.'}
+      action="pick"
+      onChampionAction={onChampionAction}
+      onChampionHover={onChampionHover}
+    />
+  )
+}
+
+function BlindComfortColumn({
+  defaultMode,
+  comfortTitle,
+  initialRole,
+  openRoles,
+  blindItems,
+  comfortSuggestions,
+  duoCues,
+  onChampionAction,
+  onChampionHover,
+}: {
+  defaultMode: 'blinds' | 'comfort'
+  comfortTitle: string
+  initialRole?: Role
+  openRoles: Set<Role>
+  blindItems: DraftSuggestion[]
+  comfortSuggestions: Map<Role, DraftSuggestion[]>
+  duoCues: ReadonlyMap<string, DuoCue>
+  onChampionAction: (championKey: string, role?: Role) => void
+  onChampionHover: (champion: { key: string; name: string } | null) => void
+}) {
+  const [mode, setMode] = useState(defaultMode)
+  const [selectedRole, setSelectedRole] = useState<Role | undefined>(initialRole)
+  const role = selectedRole && openRoles.has(selectedRole) ? selectedRole : initialRole
+  const comfortItems = role ? comfortSuggestions.get(role) ?? [] : []
+  const title = mode === 'blinds' ? 'Viable Blinds' : comfortTitle
+
+  return (
+    <DraftSuggestionColumn
+      title={title}
+      headerAction={<div className="live-blind-comfort-actions">
+        <div className="live-blind-comfort-toggle" role="group" aria-label="Blinds or comfort">
+          {(['blinds', 'comfort'] as const).map((nextMode) => (
+            <button type="button" key={nextMode} className={mode === nextMode ? 'is-selected' : ''}
+              aria-pressed={mode === nextMode} onClick={() => setMode(nextMode)}>
+              {nextMode === 'blinds' ? 'Blinds' : 'Comfort'}
+            </button>
+          ))}
+        </div>
+        {mode === 'comfort' && <select className="live-blind-comfort-role" aria-label="Comfort role"
+          value={role ?? ''} disabled={!openRoles.size}
+          onChange={(event) => setSelectedRole(event.target.value as Role)}>
+          {Array.from(openRoles).map((openRole) => <option value={openRole} key={openRole}>{openRole}</option>)}
+        </select>}
+      </div>}
+      items={mode === 'blinds' ? blindItems : comfortItems}
+      duoCues={duoCues}
+      emptyMessage={mode === 'blinds' ? 'No open-role candidates meet the role-game floor.'
+        : role ? `No comfort pool entries for ${role}.` : 'No open roles.'}
+      action="pick"
+      onChampionAction={onChampionAction}
+      onChampionHover={onChampionHover}
+    />
+  )
 }
 
 function replyMatchesOpenRole(
@@ -191,51 +532,38 @@ function unavailableReason(
   return ''
 }
 
-function ContextItems({ items, unavailable = () => '', onChampionAction, liftFloor, emptyMessage }: {
-  items: ResponseItem[]
-  unavailable?: (item: ResponseItem) => string
-  onChampionAction?: (championKey: string) => void
-  liftFloor?: number
-  emptyMessage?: string
-}) {
-  if (!items.length) return <p className="live-context-empty">{emptyMessage ?? 'No qualifying historical entries in this slice.'}</p>
-  return (
-    <ol className="live-context-items">
-      {items.map((item, index) => {
-        const status = unavailable(item)
-        const lowSample = liftFloor !== undefined && (item.N ?? 0) < liftFloor
-        return (
-          <li key={`${item.champion_key}:${item.role ?? ''}:${index}`}>
-            <button
-              className={`live-context-card ${status ? 'is-unavailable' : ''}`}
-              type="button"
-              disabled={Boolean(status) || !onChampionAction}
-              onClick={() => onChampionAction?.(item.champion_key)}
-              aria-label={`${item.champion_name}${item.roleBadge ? ` · ${item.roleBadge}` : item.role ? ` · ${item.role}` : ''}${item.label ? ` · ${item.label}` : ''}${item.N === undefined ? ` · ${item.n} games` : ` · ${item.n}/${item.N}`}${status ? ` · ${status}` : ''}`}
-            >
-              <ChampionPortrait name={item.champion_name} championKey={item.champion_key} className="live-context-portrait" />
-              <span className="live-context-item-copy">
-                <strong>{item.champion_name}</strong>
-                <small>
-                  {item.role}
-                  {item.roleBadge && <span className="live-context-role-badge">{item.roleBadge}</span>}
-                  {item.label && <span className="live-context-reason-tag">{item.label}</span>}
-                  {item.N === undefined ? ` · n=${item.n}` : ` · ${item.n}/${item.N}`}
-                </small>
-              </span>
-              <span className="live-context-metrics">
-                {item.baseline_rate !== undefined && !lowSample && <small>base {pct(item.baseline_rate)}</small>}
-                {item.lift !== undefined && !lowSample && <b className={item.lift < 0 ? 'is-muted' : ''}>{liftLabel(item.lift)}</b>}
-                {lowSample && <small className="live-context-low-sample">Low sample (&lt;{liftFloor} games observed)</small>}
-                {item.score !== undefined && <small>{item.scoreLabel ?? 'value'} {pct(item.score)}</small>}
-                {status && <small className="live-context-status">{status}</small>}
-              </span>
-            </button>
-          </li>
-        )
-      })}
-    </ol>
-  )
+type RolePoolIndex = Record<Role, Record<string, RolePoolChampion>>
+
+function indexRolePools(team: Team | undefined, yearSlice: YearSlice, canonicalKey: (key: string) => string): RolePoolIndex {
+  return Object.fromEntries(roles.map((role) => [role,
+    Object.fromEntries(Object.entries(team?.rolePools?.[yearSlice]?.[role] ?? {}).map(([key, stats]) => [canonicalKey(key), stats])),
+  ])) as RolePoolIndex
+}
+
+function roleComfortRows(
+  openRoles: Set<Role>,
+  rolePools: RolePoolIndex,
+  championByKey: Map<string, Champion>,
+  unavailable: (key: string) => string | boolean,
+): Map<Role, DraftSuggestion[]> {
+  return new Map(Array.from(openRoles, (role) => {
+    const items = Object.entries(rolePools[role])
+      .filter(([key, stats]) => stats.games > 0 && !unavailable(key) && championByKey.has(key))
+      .sort((left, right) => right[1].games - left[1].games || right[1].wins - left[1].wins
+        || (championByKey.get(left[0])?.name ?? left[0]).localeCompare(championByKey.get(right[0])?.name ?? right[0]))
+      .slice(0, 3)
+      .flatMap(([key, stats]) => {
+        const champion = championByKey.get(key)
+        return champion ? [{
+          champion_key: key,
+          champion_name: champion.name,
+          role,
+          basis: `Comfort · ${role}`,
+          metric: `${stats.games}g · ${stats.wins}–${stats.games - stats.wins} · ${pct(stats.wins / stats.games)}`,
+        }] : []
+      })
+    return [role, items]
+  }))
 }
 
 export default function LiveContextStrip({
@@ -245,493 +573,591 @@ export default function LiveContextStrip({
   slice3,
   teamProfiles,
   yearSlice,
-  currentDraft,
+  currentDraft: draftActions,
   nextSlot,
   turnIndex,
-  firstPickingSide,
+  gameNumber,
   lockedChampionKeys,
-  activeRole,
+  myTeamId,
   responseMode,
   onResponseModeChange,
   onChampionAction,
-  hoveredChampion,
+  onChampionHover,
+  onContinueToBrief,
 }: LiveContextStripProps) {
   const yearData = slice3?.[yearSlice] ?? null
-  const responseLiftFloor = yearSlice === 'all' ? 5 : 3
+  const draftTurnKey = `${gameNumber}:${turnIndex}:${nextSlot?.side ?? 'done'}:${nextSlot?.action ?? 'done'}`
   const activeTeam = nextSlot?.side === 'Blue' ? blueTeam : nextSlot?.side === 'Red' ? redTeam : undefined
   const enemySide: Side | undefined = nextSlot?.side === 'Blue' ? 'Red' : nextSlot?.side === 'Red' ? 'Blue' : undefined
   const enemyTeam = enemySide === 'Blue' ? blueTeam : enemySide === 'Red' ? redTeam : undefined
   const enemyTeamStats = enemyTeam && yearData ? yearData.teams[enemyTeam.id] : undefined
-  const picks = currentDraft.filter((action) => action.action === 'pick')
-  const banned = new Set(currentDraft.filter((action) => action.action === 'ban').map((action) => action.championKey))
-  const picked = new Set(picks.map((action) => action.championKey))
-  const championByKey = new Map(champions.map((champion) => [champion.key, champion]))
-  const championByNormalizedName = new Map(champions.map((champion) => [normalizeChampionName(champion.name), champion]))
-  const assignedRoleForAction = (action: LiveDraftAction) => action.role && action.role !== 'TBD'
+  const championByKey = useMemo(() => new Map(champions.map((champion) => [champion.key, champion])), [champions])
+  const championByNormalizedName = useMemo(() => new Map<string, Champion>(champions.flatMap((champion): [string, Champion][] => [
+    [normalizeChampionName(champion.key), champion],
+    [normalizeChampionName(champion.name), champion],
+  ])), [champions])
+  const canonicalChampionKey = useCallback((key: string) =>
+    championByNormalizedName.get(normalizeChampionName(key))?.key ?? key, [championByNormalizedName])
+  const currentDraft = useMemo(() => draftActions.map((action) => ({
+    ...action,
+    championKey: canonicalChampionKey(action.championKey),
+  })), [canonicalChampionKey, draftActions])
+  const currentGamePicks = useMemo(() => currentDraft.filter((action) => action.action === 'pick'), [currentDraft])
+  const enemyPicks = useMemo(() => currentGamePicks.filter((action) => action.side === enemySide), [currentGamePicks, enemySide])
+  const banned = useMemo(() => new Set(currentDraft.filter((action) => action.action === 'ban').map((action) => action.championKey)), [currentDraft])
+  const picked = useMemo(() => new Set(currentGamePicks.map((action) => action.championKey)), [currentGamePicks])
+  const locked = useMemo(() => new Set(Array.from(lockedChampionKeys, canonicalChampionKey)), [canonicalChampionKey, lockedChampionKeys])
+  const viableBanRolesByChampion = useMemo(() => new Map(champions.map((champion): [string, Role[]] =>
+    [champion.key, viableBanRoles(champion, yearSlice)])), [champions, yearSlice])
+  const assignedRoleForAction = useCallback((action: LiveDraftAction) => action.role && action.role !== 'TBD'
     ? action.role
-    : primaryChampionRole(championByKey.get(action.championKey), yearSlice)
-  const openRolesFor = (side: Side | undefined) => new Set(roles.filter((role) => !currentDraft.some((action) =>
-    action.action === 'pick' && action.side === side && assignedRoleForAction(action) === role)))
-  const activeOpenRoles = openRolesFor(nextSlot?.side)
-  const enemyOpenRoles = openRolesFor(enemySide)
-  const unavailable = (key: string) => unavailableReason(key, banned, lockedChampionKeys, picked)
-  const openKitSynergies = (() => {
-    if (!nextSlot || nextSlot.action !== 'pick') return []
-    const activePicksWithRoles = picks.filter((action) => action.side === nextSlot.side).flatMap((action) => {
-      const role = assignedRoleForAction(action)
-      return role ? [{ action, role }] : []
-    })
-    if (!activePicksWithRoles.length) return []
-
-    const suggestions: { champion: Champion; role: Role; allyName: string }[] = []
-    activePicksWithRoles.forEach(({ action, role: allyRole }) => {
-      verifiedDuoPairs.forEach((duo) => {
-        for (let index = 0; index < 2; index += 1) {
-          if (duo.roles[index] !== allyRole
-            || normalizeChampionName(duo.champs[index]) !== normalizeChampionName(action.championName)) continue
-          const partnerIndex = index === 0 ? 1 : 0
-          const partnerRole = duo.roles[partnerIndex]
-          if (!activeOpenRoles.has(partnerRole)) continue
-          const champion = championByNormalizedName.get(normalizeChampionName(duo.champs[partnerIndex]))
-          if (!champion || unavailable(champion.key)) continue
-          if (suggestions.some((suggestion) => suggestion.champion.key === champion.key && suggestion.role === partnerRole)) continue
-          suggestions.push({ champion, role: partnerRole, allyName: action.championName })
+    : primaryChampionRole(championByKey.get(canonicalChampionKey(action.championKey)), yearSlice), [canonicalChampionKey, championByKey, yearSlice])
+  const activeOpenRoles = useMemo(() => new Set(roles.filter((role) => !currentDraft.some((action) =>
+    action.action === 'pick' && action.side === nextSlot?.side && assignedRoleForAction(action) === role))),
+  [currentDraft, nextSlot?.side, assignedRoleForAction])
+  const enemyOpenRoles = useMemo(() => new Set(roles.filter((role) => !currentDraft.some((action) =>
+    action.action === 'pick' && action.side === enemySide && assignedRoleForAction(action) === role))),
+  [currentDraft, enemySide, assignedRoleForAction])
+  const ownPicks = useMemo(() => currentGamePicks.filter((action) => action.side === nextSlot?.side), [currentGamePicks, nextSlot?.side])
+  const unavailable = useCallback((key: string) => unavailableReason(canonicalChampionKey(key), banned, locked, picked),
+    [banned, canonicalChampionKey, locked, picked])
+  const activeTeamStats = activeTeam && yearData ? yearData.teams[activeTeam.id] : undefined
+  const activeDuoStatsBySignature = useMemo(() => {
+    const statsBySignature = new Map<string, Slice3Duo>()
+    const verifiedDuos = activeTeamStats?.verified_duos
+    for (const category of ['JGL+MID', 'BOT+SUP'] as const) {
+      const duoRoles: [Role, Role] = category === 'JGL+MID' ? ['JGL', 'MID'] : ['BOT', 'SUP']
+      for (const duo of verifiedDuos?.[category] ?? []) {
+        statsBySignature.set(duoPairSignature(
+          { key: duo.champion_a.champion_key, role: duoRoles[0] },
+          { key: duo.champion_b.champion_key, role: duoRoles[1] },
+        ), duo)
+      }
+    }
+    return statsBySignature
+  }, [activeTeamStats])
+  const verifiedDuoCandidates = useMemo(() => verifiedDuoPairs.flatMap((duo) => {
+    const first = championByNormalizedName.get(normalizeChampionName(duo.champs[0]))
+    const second = championByNormalizedName.get(normalizeChampionName(duo.champs[1]))
+    if (!first || !second) return []
+    return [{
+      first: { key: first.key, name: first.name, role: duo.roles[0] },
+      second: { key: second.key, name: second.name, role: duo.roles[1] },
+      signature: duoPairSignature({ key: first.key, role: duo.roles[0] }, { key: second.key, role: duo.roles[1] }),
+    }]
+  }), [championByNormalizedName])
+  const duoCueByCandidate = useMemo(() => {
+    const cues = new Map<string, DuoCue>()
+    const rank = { 'Duo open': 1, Steal: 2, Duo: 3 }
+    const setCue = (key: string, role: Role, cue: DuoCue) => {
+      const candidateKey = suggestionKey(key, role)
+      if ((rank[cue.label] ?? 0) > (rank[cues.get(candidateKey)?.label ?? 'Duo open'] ?? 0)
+        || !cues.has(candidateKey)) cues.set(candidateKey, cue)
+    }
+    for (const pair of verifiedDuoCandidates) {
+      for (const [candidate, partner] of [[pair.first, pair.second], [pair.second, pair.first]] as const) {
+        if (!activeOpenRoles.has(candidate.role) || unavailable(candidate.key)) continue
+        const completes = ownPicks.some((pick) => pick.championKey === partner.key
+          && assignedRoleForAction(pick) === partner.role)
+        if (completes) {
+          const stats = activeDuoStatsBySignature.get(pair.signature)
+          const sample = stats?.games
+            ? ` · ${pct(stats.wins / stats.games)} (${stats.games}g)`
+            : ` · verified patch ${verifiedDuoPatch}`
+          setCue(candidate.key, candidate.role, {
+            label: 'Duo',
+            title: `Completes verified duo with ${partner.name}${sample}`,
+          })
+          continue
         }
-      })
-    })
-    return suggestions.slice(0, 3)
-  })()
-  const blindRows = yearData?.blindability ?? []
-  const blindGamesFloor = yearSlice === 'all' ? 20 : 8
-  const noOpenBlindsMessage = `No available picks in open roles meet n ≥ ${blindGamesFloor} and 50% matchup coverage when known.`
-  const openBlinds = (openRoles: Set<Role>, limit = 3) => blindRows
-    .filter((point) => openRoles.has(point.role) && !unavailable(point.champion_key)
-      && point.games >= blindGamesFloor && (point.q_covered === undefined || point.q_covered >= 0.5))
-    .sort((left, right) => right.blind - left.blind || right.games - left.games)
-    .slice(0, limit)
-    .map((point) => ({
-      champion_key: point.champion_key,
-      champion_name: point.champion_name,
-      role: point.role,
-      n: point.games,
-      baseline_rate: undefined,
-      lift: undefined,
-      score: point.blind,
-      scoreLabel: 'Blind',
-    }))
+        const enemyPartner = enemyPicks.some((pick) => pick.championKey === partner.key
+          && assignedRoleForAction(pick) === partner.role)
+        if (enemyPartner) {
+          setCue(candidate.key, candidate.role, {
+            label: 'Steal',
+            title: `Breaks enemy's verified duo with ${partner.name}`,
+          })
+          continue
+        }
+        if (!unavailable(partner.key) && activeOpenRoles.has(partner.role)) {
+          setCue(candidate.key, candidate.role, {
+            label: 'Duo open',
+            title: `Pairs with ${partner.name} (${partner.role}) — open; watch steal risk if staggered`,
+          })
+        }
+      }
+    }
+    return cues
+  }, [activeDuoStatsBySignature, activeOpenRoles, assignedRoleForAction, enemyPicks, ownPicks, unavailable, verifiedDuoCandidates])
+  const draftComplete = currentGamePicks.length === 10 && banned.size === 10
+  const blindRanking = useMemo(() => rankBlindCandidates({
+    champions,
+    team: activeTeam,
+    yearSlice,
+    openRoles: activeOpenRoles,
+    banned,
+    picked,
+    locked,
+  }), [activeOpenRoles, activeTeam, banned, champions, locked, picked, yearSlice])
+  const viableBlindSuggestions = useMemo(() => blindRanking.rows.map((row): DraftSuggestion => ({
+    champion_key: row.championKey,
+    champion_name: row.champ,
+    role: row.role,
+    basis: `${row.tierBadge} · ${row.role}`,
+    metric: `${pct(row.rawWr)} · ${row.games}g`,
+    badges: [row.tierBadge, ...(row.flexRoles.length ? ['Flex'] : [])],
+    detail: `${pct(row.rawWr)} · ${row.games}g`,
+    flexRoles: row.flexRoles,
+    tooltip: `${row.tierBadge} pool · ${row.champ} ${row.role} · WR ${pct(row.rawWr)} (${row.wins}/${row.games}) · Wilson 95% lower bound ${row.wilsonLbPct.toFixed(1)}% · blind score ${row.blindScore.toFixed(3)}${row.flexRoles.length ? ` · flex roles ${row.flexRoles.join(', ')}` : ''} · ${blindRanking.sampleBasis} Fields: ${row.sampleFieldsUsed.join('; ')}.`,
+  })), [blindRanking])
+  const noOpenBlindsMessage = `No available picks in open roles meet n ≥ ${yearSlice === 'all' ? 20 : 8}.`
 
-  const currentPickNumber = picks.length + 1
-  const latestEnemyPick = nextSlot
+  const latestEnemyPick = useMemo(() => nextSlot
     ? [...currentDraft].reverse().find((action) => action.action === 'pick' && action.side !== nextSlot.side)
-    : undefined
-  const latestEnemyPosition = latestEnemyPick ? picks.indexOf(latestEnemyPick) + 1 : 0
+    : undefined, [currentDraft, nextSlot])
+  const isOpeningPick = enemyPicks.length === 0
+  const latestEnemyPosition = useMemo(() => latestEnemyPick ? currentGamePicks.indexOf(latestEnemyPick) + 1 : 0, [currentGamePicks, latestEnemyPick])
   const latestEnemyRotation = latestEnemyPosition ? pickRotation(latestEnemyPosition) : ''
-  const answerReplies = latestEnemyPick
+  const isLatePickPhase = currentGamePicks.length >= 6
+  const pickPhaseKey = isLatePickPhase ? 'P7-P10' : isOpeningPick ? 'P1' : 'P2-P6'
+  const answerReplies = useMemo(() => latestEnemyPick
     ? getReplies(yearData, responseMode, latestEnemyPick.championKey, latestEnemyRotation,
       latestEnemyPick.role, championByKey, yearSlice)
       .filter((reply) => replyMatchesOpenRole(reply, activeOpenRoles, championByKey, yearSlice))
       .filter((reply) => !unavailable(reply.champion_key))
+    : [], [activeOpenRoles, championByKey, latestEnemyPick, latestEnemyRotation, responseMode, unavailable, yearData, yearSlice])
+  const toOpenRoleSuggestions = useCallback((
+    items: ResponseItem[],
+    openRoles: Set<Role>,
+    basisFor: (item: ResponseItem, role: Role) => string,
+  ): DraftSuggestion[] =>
+    items.flatMap((item) => {
+      const role = item.role && openRoles.has(item.role)
+        ? item.role
+        : championRoles(championByKey.get(item.champion_key), yearSlice).find((candidate) => openRoles.has(candidate))
+      if (!role) return []
+      return [{
+        champion_key: item.champion_key,
+        champion_name: item.champion_name,
+        role,
+        basis: basisFor(item, role),
+        metric: pct(item.rate ?? (item.N ? item.n / item.N : 0)),
+      }]
+    }), [championByKey, yearSlice])
+  const toOpenBanRoleSuggestions = useCallback((
+    items: ResponseItem[],
+    openRoles: Set<Role>,
+    basisFor: (item: ResponseItem, role: Role) => string,
+  ): DraftSuggestion[] =>
+    items.flatMap((item) => {
+      const viableOpenRoles = (viableBanRolesByChampion.get(item.champion_key) ?? [])
+        .filter((role) => openRoles.has(role))
+      const role = item.role
+        ? viableOpenRoles.includes(item.role) ? item.role : undefined
+        : viableOpenRoles[0]
+      if (!role) return []
+      return [{
+        champion_key: item.champion_key,
+        champion_name: item.champion_name,
+        role,
+        basis: basisFor(item, role),
+        metric: pct(item.rate ?? (item.N ? item.n / item.N : 0)),
+      }]
+    }), [viableBanRolesByChampion])
+
+  const commonResponseSuggestions = useMemo(() => latestEnemyPick
+    ? toOpenRoleSuggestions(answerReplies, activeOpenRoles, (item, role) =>
+      `vs. ${latestEnemyPick.championName} · ${role} · ${item.n}/${item.N ?? 0} · ${liftLabel(item.lift)}`)
+      .filter((item, index, list) => list.findIndex((candidate) => candidate.champion_key === item.champion_key) === index)
       .slice(0, 3)
-    : []
+    : [], [activeOpenRoles, answerReplies, latestEnemyPick, toOpenRoleSuggestions])
+  const allReplySuggestions = useMemo(() => latestEnemyPick
+    ? toOpenRoleSuggestions(getReplies(yearData, 'all_replies', latestEnemyPick.championKey, latestEnemyRotation,
+      latestEnemyPick.role, championByKey, yearSlice)
+      .filter((reply) => replyMatchesOpenRole(reply, activeOpenRoles, championByKey, yearSlice))
+      .filter((reply) => !unavailable(reply.champion_key)), activeOpenRoles, (item, role) =>
+      `vs. ${latestEnemyPick.championName} · ${role} · ${item.n}/${item.N ?? 0} · ${liftLabel(item.lift)}`)
+      .filter((item, index, list) => list.findIndex((candidate) => candidate.champion_key === item.champion_key) === index)
+      .slice(0, 3)
+    : [], [activeOpenRoles, championByKey, latestEnemyPick, latestEnemyRotation, toOpenRoleSuggestions, unavailable, yearData, yearSlice])
+  const shouldFallbackToAllReplies = responseMode === 'this_role_only'
+    && commonResponseSuggestions.length === 0 && allReplySuggestions.length > 0
+  const displayedResponseSuggestions = shouldFallbackToAllReplies ? allReplySuggestions : commonResponseSuggestions
+  const responseFallbackNote = useMemo(() => {
+    if (!shouldFallbackToAllReplies || !latestEnemyPick) return undefined
+    const role = assignedRoleForAction(latestEnemyPick)
+    return role && !activeOpenRoles.has(role)
+      ? `${role} filled · showing All Replies`
+      : `No ${role ?? 'role'} reply · showing All Replies`
+  }, [activeOpenRoles, assignedRoleForAction, latestEnemyPick, shouldFallbackToAllReplies])
 
-  const enemyPickPoolByChampion = new Map<string, ResponseItem>()
-  const enemyPickCandidates: ResponseItem[] = []
-  for (const [role, pool] of Object.entries(enemyTeam?.rolePools?.[yearSlice] ?? {})) {
-    for (const [key, stats] of Object.entries(pool)) {
-      const current = enemyPickPoolByChampion.get(key)
-      const pick = {
-        champion_key: key,
-        champion_name: championByKey.get(key)?.name ?? key,
-        role: role as Role,
-        label: `Team comfort pick · ${stats.games}g`,
-        n: stats.games,
-        N: yearSlice === 'all' ? enemyTeam?.gamesPlayed ?? 0 : enemyTeam?.gamesPlayedByYear['2026'] ?? 0,
-      }
-      enemyPickCandidates.push(pick)
-      if (!current || pick.n > current.n
-        || (pick.n === current.n && roles.indexOf(pick.role) < roles.indexOf(current.role ?? 'SUP'))) {
-        enemyPickPoolByChampion.set(key, pick)
-      }
-    }
-  }
-  const enemyPickPool = [...enemyPickPoolByChampion.values()]
-  const enemyOpenPickPoolByChampion = new Map<string, ResponseItem>()
-  for (const pick of enemyPickCandidates.filter((candidate) => enemyOpenRoles.has(candidate.role!))) {
-    const current = enemyOpenPickPoolByChampion.get(pick.champion_key)
-    if (!current || pick.n > current.n
-      || (pick.n === current.n && roles.indexOf(pick.role!) < roles.indexOf(current.role ?? 'SUP'))) {
-      enemyOpenPickPoolByChampion.set(pick.champion_key, pick)
-    }
-  }
-  const enemyOpenPickPool = [...enemyOpenPickPoolByChampion.values()]
-  const enemyBanTargets = (enemyTeamStats?.bans.bp1_made.champions ?? []).slice(0, 3).map((ban) => ({
-    champion_key: ban.champion_key,
-    champion_name: ban.champion_name,
-    n: ban.n,
-    N: enemyTeamStats?.games ?? 0,
-  }))
-  const bp1BanNote = enemyBanTargets.length
-    ? `Watch out — ${enemyTeam?.name ?? 'Enemy'} often bans: ${enemyBanTargets.map((ban) => `${ban.champion_name} (${ban.n}/${ban.N})`).join(', ')}`
-    : undefined
-  const bp1Targets = enemyPickPool
-    .filter((item) => enemyOpenRoles.has(item.role!) && !unavailable(item.champion_key))
-    .sort((left, right) => right.n - left.n || left.champion_name.localeCompare(right.champion_name))
-    .slice(0, 4)
-
-  const duoCompletions = Object.entries(enemyTeamStats?.duos ?? {}).flatMap(([category, entries]) => {
-    const [roleA, roleB] = category.split('+') as [Role, Role]
-    return entries.flatMap((duo) => {
-      const lockedA = currentDraft.some((action) => action.action === 'pick' && action.side === enemySide
-        && action.championKey === duo.champion_a.champion_key && assignedRoleForAction(action) === roleA)
-      const lockedB = currentDraft.some((action) => action.action === 'pick' && action.side === enemySide
-        && action.championKey === duo.champion_b.champion_key && assignedRoleForAction(action) === roleB)
-      if (lockedA && enemyOpenRoles.has(roleB)) return [{
-        champion_key: duo.champion_b.champion_key,
-        champion_name: duo.champion_b.champion_name,
-        role: roleB,
-        roleBadge: `DENY ${enemySide?.toUpperCase()} ${roleB}`,
-        label: `Duo completion · ${duo.games}g`,
-        n: duo.games,
-        N: enemyTeamStats?.games ?? 0,
+  const pickOrderMatrix = activeTeam?.draftSlotRoleMatrix?.[yearSlice]
+  const inferredPaceRole = useMemo(() => {
+    const orderKeys = Object.keys(pickOrderMatrix?.pick_order ?? {})
+      .sort((left, right) => Number(left.replace(/\D/g, '')) - Number(right.replace(/\D/g, '')))
+    const habits = Array.from(activeOpenRoles).flatMap((role) => {
+      const counts = orderKeys.map((key) => pickOrderMatrix?.pick_order[key]?.[role] ?? 0)
+      const total = counts.reduce((sum, count) => sum + count, 0)
+      if (!total) return []
+      const peak = Math.max(...counts)
+      const peakIndex = counts.findIndex((count) => count === peak)
+      const earlyShare = counts.slice(0, 3).reduce((sum, count) => sum + count, 0) / total
+      return [{ role, peakIndex, earlyShare }]
+    }).sort((left, right) => left.peakIndex - right.peakIndex
+      || right.earlyShare - left.earlyShare || roles.indexOf(left.role) - roles.indexOf(right.role))
+    return habits[0]?.role ?? roles.find((role) => activeOpenRoles.has(role))
+  }, [activeOpenRoles, pickOrderMatrix])
+  const rolePoolIndex = useMemo(() => ({
+    active: indexRolePools(activeTeam, yearSlice, canonicalChampionKey),
+    enemy: indexRolePools(enemyTeam, yearSlice, canonicalChampionKey),
+  }), [activeTeam, canonicalChampionKey, enemyTeam, yearSlice])
+  const paceSuggestionsByRole = useMemo(() => new Map<Role, PaceSuggestionData>(Array.from(activeOpenRoles, (paceRole) => {
+    const items: DraftSuggestion[] = (['Early', 'Late'] as const).flatMap((phase) => {
+      const candidates = champions.flatMap((champion) => {
+        if (unavailable(champion.key)) return []
+        const split = champion.roleSplits?.[yearSlice]?.[paceRole]
+        const coefficient = getBalanceCoefficient(teamProfiles, yearSlice, champion.name, paceRole)
+        if (!split?.games || !coefficient) return []
+        const isQualified = phase === 'Early'
+          ? (coefficient.early_pp ?? 0) > (coefficient.late_pp ?? 0)
+          : (coefficient.late_pp ?? 0) > (coefficient.early_pp ?? 0)
+        return isQualified ? [{ champion, split, coefficient }] : []
+      }).sort((left, right) => right.split.wins / right.split.games - left.split.wins / left.split.games
+        || right.split.games - left.split.games || left.champion.name.localeCompare(right.champion.name))
+      const best = candidates[0]
+      if (!best) return []
+      return [{
+        champion_key: best.champion.key,
+        champion_name: best.champion.name,
+        role: paceRole,
+        basis: `${phase} · E ${signedPp(best.coefficient.early_pp)} / L ${signedPp(best.coefficient.late_pp)}`,
+        metric: `${pct(best.split.wins / best.split.games)} · ${best.split.wins}–${best.split.games - best.split.wins}`,
       }]
-      if (lockedB && enemyOpenRoles.has(roleA)) return [{
-        champion_key: duo.champion_a.champion_key,
-        champion_name: duo.champion_a.champion_name,
-        role: roleA,
-        roleBadge: `DENY ${enemySide?.toUpperCase()} ${roleA}`,
-        label: `Duo completion · ${duo.games}g`,
-        n: duo.games,
-        N: enemyTeamStats?.games ?? 0,
-      }]
-      return []
     })
-  })
-  const bp2Targets = [
-    ...enemyOpenPickPool.map((item) => ({
-      ...item,
-      roleBadge: `DENY ${enemySide?.toUpperCase()} ${item.role}`,
-      label: `Team comfort · ${item.n}g`,
-    })),
-    ...duoCompletions,
-  ].filter((item) => !unavailable(item.champion_key))
-    .sort((left, right) => right.n - left.n || left.champion_name.localeCompare(right.champion_name))
-    .slice(0, 4)
-  const bp2BanTendencies = (enemyTeamStats?.bans.bp2_made.champions ?? []).slice(0, 3)
-  const sideRoleMatrix = enemyTeam?.draftSlotRoleMatrix?.[yearSlice]
-  const likelyNextRole = (positions: string[]) => {
-    if (!sideRoleMatrix || !positions.length) return undefined
-    const choicesBySlot = positions.map((position) => {
-      const N = sideRoleMatrix.slot_games[position] ?? 0
-      if (N < responseLiftFloor) return undefined
-      const ranked = roles.filter((role) => enemyOpenRoles.has(role))
-        .map((role) => ({ role, n: sideRoleMatrix.slots[position]?.[role] ?? 0 }))
-        .sort((left, right) => right.n - left.n || roles.indexOf(left.role) - roles.indexOf(right.role))
-        .filter((entry) => entry.n > 0)
-      const count = positions.length === 1 ? 2 : 1
-      const choices = ranked.slice(0, count)
-      return choices.length ? { position, N, choices } : undefined
-    })
-    if (choicesBySlot.some((slot) => !slot)) return undefined
-    return choicesBySlot as { position: string; N: number; choices: { role: Role; n: number }[] }[]
-  }
+    const missingPhases = (['Early', 'Late'] as const).filter((phase) =>
+      !items.some((suggestion) => suggestion.basis.startsWith(phase)))
+    const note = missingPhases.length
+      ? `No qualifying ${missingPhases.join(' or ')} baseline in ${yearSlice === 'y2026' ? '2026' : 'this slice'}.`
+      : undefined
+    return [paceRole, { items, note }]
+  })), [activeOpenRoles, champions, teamProfiles, unavailable, yearSlice])
 
-  const openingRoleCounts = (activeTeam?.draftSlotRoleMatrix?.[yearSlice]?.pick_order.P1)
-  const openingRole = openingRoleCounts
-    ? roles.reduce((best, role) => openingRoleCounts[role] > openingRoleCounts[best] ? role : best, roles[0])
-    : undefined
-  const openingRoleN = openingRoleCounts && roles.reduce((sum, role) => sum + openingRoleCounts[role], 0)
-
-  const doubleRotationSecond = [3, 5, 9].includes(currentPickNumber)
-  const bestBlindLimit = doubleRotationSecond ? 1 : 3
-  const p7OpenPicks = openBlinds(activeOpenRoles, 4)
-  const unresolvedLaneReplies = picks
-    .filter((action) => action.side !== nextSlot?.side)
-    .flatMap((action) => {
-      const role = action.role && action.role !== 'TBD'
-        ? action.role
-        : primaryChampionRole(championByKey.get(action.championKey), yearSlice)
-      if (!role || !activeOpenRoles.has(role)) return []
-      return getReplies(yearData, 'this_role_only', action.championKey, '', role, championByKey, yearSlice)
-        .filter((reply) => reply.role === role && !unavailable(reply.champion_key))
-    })
+  const ownComfortByRole = useMemo(() => roleComfortRows(activeOpenRoles, rolePoolIndex.active, championByKey, unavailable),
+    [activeOpenRoles, championByKey, rolePoolIndex.active, unavailable])
+  const enemyComfortSuggestions = useMemo(() => Array.from(enemyOpenRoles).flatMap((role) =>
+    Object.entries(rolePoolIndex.enemy[role]).map(([key, stats]) => ({ key, role, stats })))
+    .filter(({ key, role, stats }) => stats.games > 0 && !unavailable(key) && championByKey.has(key)
+      && (viableBanRolesByChampion.get(key) ?? []).includes(role))
+    .sort((left, right) => right.stats.games - left.stats.games || right.stats.wins - left.stats.wins
+      || roles.indexOf(left.role) - roles.indexOf(right.role)
+      || (championByKey.get(left.key)?.name ?? left.key).localeCompare(championByKey.get(right.key)?.name ?? right.key))
+    .filter((item, index, list) => list.findIndex((candidate) => candidate.key === item.key) === index)
     .slice(0, 3)
-
-  const hoveredBlindRows = hoveredChampion
-    ? blindRows.filter((point) => point.champion_key === hoveredChampion.key)
-      .sort((left, right) => Number(activeOpenRoles.has(right.role)) - Number(activeOpenRoles.has(left.role)))
-    : []
-  const hoveredBlind = hoveredBlindRows[0]
-  const hoveredPickRotation = nextSlot?.action === 'pick' ? pickRotation(currentPickNumber) : ''
-  const hoveredRole = hoveredChampion
-    ? activeRole !== 'ALL' && championRoles(championByKey.get(hoveredChampion.key), yearSlice).includes(activeRole)
-      ? activeRole
-      : primaryChampionRole(championByKey.get(hoveredChampion.key), yearSlice)
-    : undefined
-  const hoveredReplies = hoveredChampion && nextSlot?.action === 'pick'
-    ? getReplies(yearData, responseMode, hoveredChampion.key, hoveredPickRotation,
-      hoveredRole, championByKey, yearSlice)
-      .filter((reply) => replyMatchesOpenRole(reply, enemyOpenRoles, championByKey, yearSlice))
-      .slice(0, 3)
-    : []
-  const hoveredPool = hoveredChampion && enemyTeam
-    ? roles.reduce((sum, role) => sum + (enemyTeam.rolePools?.[yearSlice]?.[role]?.[hoveredChampion.key]?.games ?? 0), 0)
-    : 0
-  const hoveredBans = hoveredChampion && enemyTeamStats
-    ? (['bp1_made', 'bp2_made'] as const).map((key) => ({
-      phase: key === 'bp1_made' ? 'BP1' : 'BP2',
-      n: enemyTeamStats.bans[key].champions.find((row) => row.champion_key === hoveredChampion.key)?.n ?? 0,
-      N: enemyTeamStats.bans[key].games,
+    .flatMap(({ key, role, stats }) => {
+      const champion = championByKey.get(key)
+      return champion ? [{
+        champion_key: key,
+        champion_name: champion.name,
+        role,
+        basis: `Comfort · ${role}`,
+        metric: `${stats.games}g · ${stats.wins}–${stats.games - stats.wins} · ${pct(stats.wins / stats.games)}`,
+      }] : []
+    }), [championByKey, enemyOpenRoles, rolePoolIndex.enemy, unavailable, viableBanRolesByChampion])
+  const leagueVolumeBanSuggestions = useMemo(() => Array.from(enemyOpenRoles).flatMap((role) =>
+    champions.flatMap((champion) => {
+      if (unavailable(champion.key)) return []
+      const stats = champion.roleSplits?.[yearSlice]?.[role]
+      if (!stats?.games || !(viableBanRolesByChampion.get(champion.key) ?? []).includes(role)) return []
+      return [{ champion, role, stats }]
     }))
-    : []
+    .sort((left, right) => right.stats.games - left.stats.games || right.stats.wins - left.stats.wins
+      || roles.indexOf(left.role) - roles.indexOf(right.role) || left.champion.name.localeCompare(right.champion.name))
+    .filter((item, index, list) => list.findIndex((candidate) => candidate.champion.key === item.champion.key) === index)
+    .slice(0, 3)
+    .map(({ champion, role, stats }): DraftSuggestion => ({
+      champion_key: champion.key,
+      champion_name: champion.name,
+      role,
+      basis: `League meta · ${role} · ${stats.games} role games`,
+      metric: `${stats.games}g · ${pct(stats.wins / stats.games)}`,
+    })), [champions, enemyOpenRoles, unavailable, viableBanRolesByChampion, yearSlice])
+  const banPhase = turnIndex < 6 ? 'BP1' : 'BP2'
+  const hasNoEnemySliceData = (enemyTeamStats?.games ?? 0) <= 0
+  const useLeagueBp1Fallback = banPhase === 'BP1' && hasNoEnemySliceData
+  const lateRoleCue = useMemo(() => {
+    const isBp2 = nextSlot?.action === 'ban' && banPhase === 'BP2'
+    if (enemyPicks.length < 3 && !isBp2 && currentGamePicks.length < 6) return undefined
+    const matrix = enemyTeam?.draftSlotRoleMatrix?.[yearSlice]
+    const games = (matrix?.blue_games ?? 0) + (matrix?.red_games ?? 0)
+    if (games < (yearSlice === 'all' ? 10 : 5)) return undefined
+    const earlyCounts = ['P1', 'P2', 'P3'].reduce<Record<Role, number>>((totals, slot) => {
+      for (const role of roles) totals[role] += matrix?.pick_order?.[slot]?.[role] ?? 0
+      return totals
+    }, { TOP: 0, JGL: 0, MID: 0, BOT: 0, SUP: 0 })
+    return Array.from(enemyOpenRoles)
+      .map((role) => ({ role, earlyShare: earlyCounts[role] / games, games }))
+      .filter((entry) => entry.earlyShare >= 0.65)
+      .sort((left, right) => right.earlyShare - left.earlyShare || roles.indexOf(left.role) - roles.indexOf(right.role))[0]
+  }, [banPhase, currentGamePicks.length, enemyOpenRoles, enemyPicks.length, enemyTeam, nextSlot?.action, yearSlice])
+  const symmetricMatchBanPairs = useMemo(() => getSymmetricMatchBanPairs(yearData, yearSlice), [yearData, yearSlice])
+  const matchBanPartners = useMemo(() => {
+    const partners = new Map<string, { championKey: string; championName: string }>()
+    for (const pair of symmetricMatchBanPairs) {
+      for (const index of [0, 1] as const) {
+        const key = suggestionKey(pair.championKeys[index], pair.role)
+        if (!partners.has(key)) partners.set(key, {
+          championKey: pair.championKeys[1 - index],
+          championName: pair.championNames[1 - index],
+        })
+      }
+    }
+    return partners
+  }, [symmetricMatchBanPairs])
+  const denyResponseSuggestions = useMemo(() => toOpenBanRoleSuggestions(ownPicks.flatMap((action) => {
+    const position = currentGamePicks.indexOf(action) + 1
+    const sourceRole = assignedRoleForAction(action)
+    return getReplies(yearData, responseMode, action.championKey, pickRotation(position), sourceRole,
+      championByKey, yearSlice)
+      .filter((reply) => replyMatchesOpenRole(reply, enemyOpenRoles, championByKey, yearSlice))
+      .filter((reply) => !unavailable(reply.champion_key))
+      .map((reply) => ({ ...reply, label: `Counter vs. ${action.championName}` }))
+  }).sort((left, right) => (right.lift ?? 0) - (left.lift ?? 0) || right.n - left.n), enemyOpenRoles,
+  (item, role) => `${item.label} · ${role} · ${item.n}/${item.N ?? 0} · ${liftLabel(item.lift)}`)
+    .filter((item, index, list) => list.findIndex((candidate) => candidate.champion_key === item.champion_key) === index)
+    .slice(0, 3), [assignedRoleForAction, championByKey, currentGamePicks, enemyOpenRoles, ownPicks, responseMode, toOpenBanRoleSuggestions, unavailable, yearData, yearSlice])
+  const bp1OwnProtectionSuggestions = useMemo(() => banPhase === 'BP1'
+    ? annotateMatchBanSuggestions(denyResponseSuggestions, matchBanPartners, banned)
+    : denyResponseSuggestions, [banPhase, banned, denyResponseSuggestions, matchBanPartners])
 
-  const contextType = turnIndex >= 20
-    ? 'complete'
-    : nextSlot?.action === 'ban' && turnIndex < 6
-      ? 'bp1'
-      : nextSlot?.action === 'ban'
-        ? 'bp2'
-        : currentPickNumber === 1
-          ? 'opening'
-          : currentPickNumber === 7
-            ? 'p7'
-            : 'answer'
-  const enemySlotPrefix = enemySide === 'Blue' ? 'B' : 'R'
-  const likelyRolePickPositions = contextType === 'bp1'
-    ? enemySide === firstPickingSide
-      ? [`${enemySlotPrefix}1`]
-      : [`${enemySlotPrefix}1`, `${enemySlotPrefix}2`]
-    : contextType === 'bp2'
-      ? enemySide === firstPickingSide
-        ? [`${enemySlotPrefix}4`, `${enemySlotPrefix}5`]
-        : [`${enemySlotPrefix}4`]
-      : []
-  const likelyRoleData = likelyNextRole(likelyRolePickPositions)
-  const likelyRoleLabel = likelyRoleData?.length
-    ? `Likely next roles · ${enemyTeam?.name ?? 'Enemy'} ${likelyRoleData.map((slot) => slot.position).join('/')}`
-      + ` history (${enemySide} side, ${likelyRoleData[0].N}g, ${yearSlice === 'all' ? 'All (25–26)' : '2026 only'}): `
-      + likelyRoleData.flatMap((slot) => slot.choices.map((choice) =>
-        `${likelyRoleData.length > 1 ? `${slot.position} ` : ''}${choice.role} ${Math.round(choice.n * 100 / slot.N)}%`)).join(' · ')
-    : undefined
-  const bp2BanNote = bp2BanTendencies.length
-    ? `Watch out — ${enemyTeam?.name ?? 'Enemy'} often bans in BP2: ${bp2BanTendencies.map((ban) =>
-      `${ban.champion_name} (${ban.n}/${enemyTeamStats?.bans.bp2_made.games ?? 0})`).join(', ')}`
-    : undefined
-  const showHoverOverride = Boolean(hoveredChampion && nextSlot)
-  const contextTitle = contextType === 'complete'
-      ? 'Draft complete'
-      : contextType === 'bp1'
-      ? `Deny ${enemyTeam?.name ?? 'Enemy'} · BP1`
-      : contextType === 'bp2'
-        ? `Deny ${enemyTeam?.name ?? 'Enemy'} · BP2 · Open Roles`
-          : contextType === 'opening'
-            ? 'Opening pick · best open blinds'
-            : contextType === 'p7'
-              ? 'Pick after BP2'
-                : 'Pick after enemy lock'
-  const lastPickedSide = picks[picks.length - 1]?.side
-  const fallbackEnemySide = lastPickedSide === 'Blue' ? 'Red' : lastPickedSide === 'Red' ? 'Blue' : undefined
-  const summaryEnemyTeam = enemyTeam ?? (fallbackEnemySide === 'Blue' ? blueTeam : fallbackEnemySide === 'Red' ? redTeam : undefined)
-  const enemyFightProfile = summaryEnemyTeam
-    ? getTeamFightProfile(teamProfiles, yearSlice, summaryEnemyTeam.id)
-    : undefined
-  const enemyFightBuckets = enemyFightProfile?.buckets
-  const enemyPaceInsufficient = Boolean(enemyFightBuckets?.pre15?.insufficient_sample || enemyFightBuckets?.post15?.insufficient_sample)
-  const enemyPace = getFightTagPresentation(enemyFightProfile?.tags?.early_late, 'early_late', enemyPaceInsufficient)
-  const enemyBehind = getFightTagPresentation(
-    enemyFightProfile?.tags?.when_behind,
-    'when_behind',
-    Boolean(enemyFightBuckets?.behind?.insufficient_sample),
-  )
-  const enemyAhead = getFightTagPresentation(
-    enemyFightProfile?.tags?.when_ahead,
-    'when_ahead',
-    Boolean(enemyFightBuckets?.ahead?.insufficient_sample),
-  )
-  const enemyScope = yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'
+  const facedBanBucket = enemyTeamStats?.bans[banPhase === 'BP1' ? 'bp1_faced' : 'bp2_faced']
+  const facedBanSuggestions = useMemo(() => (facedBanBucket?.champions ?? []).flatMap((ban): DraftSuggestion[] => {
+    if (unavailable(ban.champion_key)) return []
+    const champion = championByKey.get(ban.champion_key)
+    const role = (viableBanRolesByChampion.get(ban.champion_key) ?? [])
+      .filter((candidate) => enemyOpenRoles.has(candidate))
+      .sort((left, right) => (champion?.roleSplits?.[yearSlice][right].games ?? 0)
+        - (champion?.roleSplits?.[yearSlice][left].games ?? 0)
+        || roles.indexOf(left) - roles.indexOf(right))[0]
+    if (!role) return []
+    const games = facedBanBucket?.games ?? 0
+    const rate = games ? ban.n / games : 0
+    return [{
+      champion_key: ban.champion_key,
+      champion_name: champion?.name ?? ban.champion_name,
+      role,
+      basis: `${banPhase} faced ${ban.n}/${games} (${Math.round(rate * 100)}%)`,
+      metric: pct(rate),
+      tooltip: `${banPhase} faced counts are champion-level, not split by lane. ${banPhase} faced ${ban.n}/${games} (${Math.round(rate * 100)}%).`,
+    }]
+  }).sort((left, right) => Number.parseFloat(right.metric ?? '0') - Number.parseFloat(left.metric ?? '0')).slice(0, 3),
+  [banPhase, championByKey, enemyOpenRoles, facedBanBucket, unavailable, viableBanRolesByChampion, yearSlice])
+  const bp1MatchBanSuggestions = useMemo(() => banPhase === 'BP1' ? symmetricMatchBanPairs.flatMap((pair): DraftSuggestion[] => {
+    const bannedIndex = pair.championKeys.findIndex((key) => banned.has(key))
+    if (bannedIndex < 0 || !enemyOpenRoles.has(pair.role)) return []
+    const openIndex = 1 - bannedIndex
+    const openKey = pair.championKeys[openIndex]
+    const bannedName = championByKey.get(pair.championKeys[bannedIndex])?.name ?? pair.championNames[bannedIndex]
+    const champion = championByKey.get(openKey)
+    if (!champion || unavailable(openKey)
+      || !(viableBanRolesByChampion.get(openKey) ?? []).includes(pair.role)) return []
+    return [{
+      champion_key: openKey,
+      champion_name: champion.name,
+      role: pair.role,
+      basis: `Match ban · ${pair.role}`,
+      badges: ['Match ban'],
+      detail: `Paired with banned ${bannedName}`,
+      tooltip: `Paired with banned ${bannedName} — leaving ${champion.name} open removes its main answer`,
+    }]
+  }).filter((item, index, list) => list.findIndex((candidate) => candidate.champion_key === item.champion_key
+    && candidate.role === item.role) === index).slice(0, 3) : [],
+  [banPhase, banned, championByKey, enemyOpenRoles, symmetricMatchBanPairs, unavailable, viableBanRolesByChampion])
+  const bp1CommonBanSuggestions = useMemo(() => {
+    const combined = [...bp1MatchBanSuggestions, ...annotateMatchBanSuggestions(facedBanSuggestions, matchBanPartners, banned)]
+    return combined.filter((item, index, list) => list.findIndex((candidate) => candidate.champion_key === item.champion_key
+      && candidate.role === item.role) === index).slice(0, 3)
+  }, [banned, bp1MatchBanSuggestions, facedBanSuggestions, matchBanPartners])
+  const bp1ThirdBanSuggestions = useMemo(() => annotateMatchBanSuggestions(
+    useLeagueBp1Fallback ? leagueVolumeBanSuggestions : enemyComfortSuggestions, matchBanPartners, banned,
+  ), [banned, enemyComfortSuggestions, leagueVolumeBanSuggestions, matchBanPartners, useLeagueBp1Fallback])
+
+  const metaGamesFloor = yearSlice === 'all' ? 20 : 8
+  const metaThreatSuggestions = useMemo(() => {
+    if (!enemyOpenRoles.size) return []
+    const candidates = champions.flatMap((champion) => {
+      if (unavailable(champion.key)) return []
+      return Array.from(enemyOpenRoles).flatMap((role) => {
+        const stats = champion.roleSplits?.[yearSlice]?.[role]
+        if (!stats || stats.games < metaGamesFloor
+          || !(viableBanRolesByChampion.get(champion.key) ?? []).includes(role)) return []
+        const lowerBound = wilsonLB(stats.wins, stats.games)
+        return [{
+          champion_key: champion.key,
+          champion_name: champion.name,
+          role,
+          basis: `Meta · ${pct(stats.wins / stats.games)} (${stats.games}g) · ${role}`,
+          metric: pct(stats.wins / stats.games),
+          tooltip: `Meta ${role} · ${stats.games} role games · raw WR ${pct(stats.wins / stats.games)} · Wilson 95% lower bound ${pct(lowerBound)}. Ranked by Wilson confidence and role-game volume.`,
+          wins: stats.wins,
+          games: stats.games,
+          lowerBound,
+        }]
+      })
+    })
+    const maxGames = Math.max(1, ...candidates.map((item) => item.games))
+    const score = (item: typeof candidates[number]) => META_WILSON_WEIGHT * item.lowerBound
+      + META_VOLUME_WEIGHT * Math.log1p(item.games) / Math.log1p(maxGames)
+    return candidates.sort((left, right) => score(right) - score(left)
+      || right.lowerBound - left.lowerBound || right.games - left.games
+      || left.champion_name.localeCompare(right.champion_name))
+      .filter((item, index, list) => list.findIndex((candidate) => candidate.champion_key === item.champion_key) === index)
+      .slice(0, 3)
+  }, [champions, enemyOpenRoles, metaGamesFloor, unavailable, viableBanRolesByChampion, yearSlice])
+
+  const verifiedSynergyBanSuggestions = useMemo(() => currentGamePicks.filter((action) => action.side === enemySide).flatMap((action): DraftSuggestion[] => {
+    const enemyRole = assignedRoleForAction(action)
+    if (!enemyRole) return []
+    return verifiedDuoPairs.flatMap((duo) => {
+      const index = duo.roles.findIndex((role, duoIndex) => role === enemyRole
+        && normalizeChampionName(duo.champs[duoIndex]) === normalizeChampionName(action.championName))
+      if (index < 0) return []
+      const partnerIndex = index === 0 ? 1 : 0
+      const role = duo.roles[partnerIndex]
+      const champion = championByNormalizedName.get(normalizeChampionName(duo.champs[partnerIndex]))
+      if (!enemyOpenRoles.has(role) || !champion || unavailable(champion.key)
+        || !(viableBanRolesByChampion.get(champion.key) ?? []).includes(role)) return []
+      return [{
+        champion_key: champion.key,
+        champion_name: champion.name,
+        role,
+        basis: `Pairs w/ ${action.championName} · ${role}`,
+        metric: `Patch ${verifiedDuoPatch}`,
+      }]
+    })
+  }).filter((item, index, list) => list.findIndex((candidate) => candidate.champion_key === item.champion_key) === index).slice(0, 3),
+  [championByNormalizedName, enemyOpenRoles, enemySide, currentGamePicks, assignedRoleForAction, unavailable, viableBanRolesByChampion])
+  const thirdBanColumn = banPhase === 'BP2' && verifiedSynergyBanSuggestions.length
+    ? verifiedSynergyBanSuggestions
+    : metaThreatSuggestions
+
+
+
 
   return (
-    <section className="live-context-strip" aria-label="Live draft context">
-      <div className="live-context-main">
-        <div className="live-context-heading">
-          <div className="live-context-title-block">
-            <span className="live-context-eyebrow">
-              {nextSlot ? `${nextSlot.side.toUpperCase()} TO ${nextSlot.action.toUpperCase()} · ${nextSlot.side === firstPickingSide ? 'FIRST PICK' : 'SECOND PICK'}` : 'DRAFT CONTEXT'}
-            </span>
-            <h2>{contextTitle}</h2>
-          </div>
+    <section className="draft-suggestion-strip" aria-label="Draft suggestions">
+      {draftComplete ? (
+        <div className="draft-suggestion-complete">
+          <button type="button" onClick={onContinueToBrief}>Continue to Pre-Game Brief →</button>
         </div>
-
-        <div className="live-context-body">
-          <div className="live-context-default" aria-hidden={showHoverOverride}>
-            {contextType === 'complete' ? (
-              <div className="live-context-complete">
-                <strong>+{picks.length} champs added to Fearless pool</strong>
-                <div className="live-context-fearless-preview">
-                  {picks.map((pick, index) => (
-                    <ChampionPortrait
-                      key={`${pick.championKey}:${index}`}
-                      name={pick.championName}
-                      championKey={pick.championKey}
-                      className="live-context-portrait"
-                      title={`${pick.championName} · added to Fearless pool`}
-                    />
-                  ))}
-                </div>
-              </div>
-            ) : contextType === 'bp1' ? (
-              <div className="live-context-section">
-                <strong>Deny {enemyTeam?.name ?? 'Enemy'} · BP1</strong>
-                {likelyRoleLabel && <small className="live-context-likely-role" title={likelyRoleLabel}>{likelyRoleLabel}</small>}
-                <ContextItems items={bp1Targets} onChampionAction={onChampionAction} />
-                {bp1BanNote && <p className="live-context-quiet-note">{bp1BanNote}</p>}
-              </div>
-            ) : contextType === 'bp2' ? (
-              <div className="live-context-section">
-                <div className="live-context-open-roles">
-                  <strong>Enemy open roles</strong>
-                  <span>{Array.from(enemyOpenRoles).join(' · ') || 'No known open roles'}</span>
-                </div>
-                <strong>Deny {enemyTeam?.name ?? 'Enemy'} · Most Picked in Open Roles</strong>
-                {likelyRoleLabel && <small className="live-context-likely-role" title={likelyRoleLabel}>{likelyRoleLabel}</small>}
-                <ContextItems items={bp2Targets} onChampionAction={onChampionAction} />
-                {bp2BanNote && <p className="live-context-quiet-note">{bp2BanNote}</p>}
-              </div>
-            ) : contextType === 'opening' ? (
-              <div className="live-context-section">
-                <strong>Top open Blindable picks</strong>
-                <ContextItems items={openBlinds(activeOpenRoles, 4)} onChampionAction={onChampionAction} emptyMessage={noOpenBlindsMessage} />
-                {openingRole && <small className="live-context-quiet-note">Common P1 role for {activeTeam?.name ?? 'this team'}: {openingRole} · {openingRoleCounts?.[openingRole]}/{openingRoleN}</small>}
-              </div>
-            ) : contextType === 'p7' ? (
-              <div className="live-context-columns">
-                <div className="live-context-section">
-                  <strong>Open picks · remaining roles</strong>
-                  <ContextItems items={p7OpenPicks} onChampionAction={onChampionAction} emptyMessage={noOpenBlindsMessage} />
-                </div>
-                <div className="live-context-section">
-                  <strong>Unresolved lane replies</strong>
-                  <ContextItems items={unresolvedLaneReplies} onChampionAction={onChampionAction} />
-                </div>
-              </div>
-            ) : (
-              <div className="live-context-columns">
-                <div className="live-context-section">
-                  <div className="live-context-reply-heading">
-                    <strong>Commonly Picked Into {latestEnemyPick?.championName ?? 'the enemy lock'}</strong>
-                    <ResponseModeToggle mode={responseMode} onChange={onResponseModeChange} />
-                  </div>
-                  <ContextItems items={answerReplies} onChampionAction={onChampionAction} liftFloor={responseLiftFloor} />
-                </div>
-                <div className="live-context-section">
-                  <strong>Best open blinds{doubleRotationSecond ? ' · focus' : ''}</strong>
-                  <ContextItems items={openBlinds(activeOpenRoles, bestBlindLimit)} onChampionAction={onChampionAction} emptyMessage={noOpenBlindsMessage} />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {showHoverOverride && (
-            <div
-              className="live-context-hover-overlay"
-              role="region"
-              aria-label={`If you lock ${hoveredChampion?.name ?? 'this champion'}`}
-            >
-              <strong className="live-context-hover-title">If you lock {hoveredChampion?.name}</strong>
-              {nextSlot?.action === 'ban' ? (
-                <div className="live-context-hover-grid">
-                  <div>
-                    <strong>Enemy pick pool</strong>
-                    <span>{hoveredPool ? `${hoveredPool} historical picks` : 'No pick-pool record in this slice'}</span>
-                  </div>
-                  {hoveredBans.map((row) => (
-                    <div key={row.phase}>
-                      <strong>{row.phase} bans</strong>
-                      <span>{row.n}/{row.N} · {row.N ? pct(row.n / row.N) : '—'}</span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <div className="live-context-hover-grid">
-                  <div className="live-context-section">
-                    <div className="live-context-reply-heading">
-                      <strong>Commonly picked into {hoveredChampion?.name} · {responseMode === 'this_role_only' ? 'same role' : 'next reply turn'}</strong>
-                      <ResponseModeToggle mode={responseMode} onChange={onResponseModeChange} />
-                    </div>
-                    <ContextItems
-                      items={hoveredReplies}
-                      unavailable={(item) => unavailable(item.champion_key)}
-                      onChampionAction={onChampionAction}
-                      liftFloor={responseLiftFloor}
-                    />
-                  </div>
-                  <div className="live-context-hover-metric">
-                    <strong>Blindability delta</strong>
-                    {hoveredBlind
-                      ? <span>{hoveredBlind.role} · {pct(hoveredBlind.blind)} blind · Δ {pct(hoveredBlind.delta_eb)}</span>
-                      : <span>No Blindability record in this slice.</span>}
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+      ) : nextSlot?.action === 'pick' ? (
+        <div className="draft-suggestion-columns">
+          {isOpeningPick ? <ComfortSuggestionColumn
+            key={`col-comfort:${draftTurnKey}`}
+            title={activeTeam?.id === myTeamId ? 'Our Comfort Picks' : `${activeTeam?.name ?? 'Picking Team'} Comfort`}
+            initialRole={inferredPaceRole}
+            openRoles={activeOpenRoles}
+            suggestionsByRole={ownComfortByRole}
+            duoCues={duoCueByCandidate}
+            onChampionAction={onChampionAction}
+            onChampionHover={onChampionHover}
+          /> : <DraftSuggestionColumn
+            key={`col-responses:${draftTurnKey}`}
+            title="Common Responses"
+            headerAction={<div className="draft-header-cues">
+              <ResponseModeToggle mode={responseMode} onChange={onResponseModeChange} />
+              {lateRoleCue && enemyTeam && <span className="draft-late-role-cue"
+                title={`${enemyTeam.name} normally picks ${lateRoleCue.role} early (${Math.round(lateRoleCue.earlyShare * 100)}% in P1–P3, ${lateRoleCue.games}g) — expect late pocket/counter risk`}>
+                Holding {lateRoleCue.role}
+              </span>}
+            </div>}
+            items={displayedResponseSuggestions}
+            duoCues={duoCueByCandidate}
+            emptyMessage="No qualifying open-role replies for this slice."
+            note={responseFallbackNote}
+            action="pick"
+            onChampionAction={onChampionAction}
+            onChampionHover={onChampionHover}
+          />}
+          {isOpeningPick ? <DraftSuggestionColumn
+            key={`col-blinds:${draftTurnKey}`}
+            title="Viable Blinds"
+            items={viableBlindSuggestions}
+            duoCues={duoCueByCandidate}
+            emptyMessage={noOpenBlindsMessage}
+            action="pick"
+            onChampionAction={onChampionAction}
+            onChampionHover={onChampionHover}
+          /> : <BlindComfortColumn
+            key={`col-blinds-comfort:${gameNumber}:${pickPhaseKey}`}
+            defaultMode={isLatePickPhase ? 'comfort' : 'blinds'}
+            comfortTitle={activeTeam?.id === myTeamId ? 'Our Comfort' : `${activeTeam?.name ?? 'Picking Team'} Comfort`}
+            initialRole={inferredPaceRole}
+            openRoles={activeOpenRoles}
+            blindItems={viableBlindSuggestions}
+            comfortSuggestions={ownComfortByRole}
+            duoCues={duoCueByCandidate}
+            onChampionAction={onChampionAction}
+            onChampionHover={onChampionHover}
+          />}
+          <PaceSuggestionColumn
+            key={`col-pace:${draftTurnKey}`}
+            initialRole={inferredPaceRole}
+            openRoles={activeOpenRoles}
+            suggestionsByRole={paceSuggestionsByRole}
+            duoCues={duoCueByCandidate}
+            onChampionAction={onChampionAction}
+            onChampionHover={onChampionHover}
+          />
         </div>
-        {openKitSynergies.length > 0 && (
-          <div className="passb-open-kit" aria-label="Open Kit Synergies">
-            <strong>Open Kit Synergies · Patch {verifiedDuoPatch}</strong>
-            <div className="passb-open-kit-cards">
-              {openKitSynergies.map(({ champion, role, allyName }) => (
-                <button
-                  className="passb-open-kit-card"
-                  type="button"
-                  key={`${champion.key}:${role}`}
-                  onClick={() => onChampionAction(champion.key, role)}
-                  aria-label={`Pick ${champion.name} ${role}, pairs with ${allyName}`}
-                >
-                  <ChampionPortrait name={champion.name} championKey={champion.key} className="live-context-portrait" />
-                  <span><b>{champion.name} · {role}</b><small>Pairs w/ {allyName}</small></span>
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      <aside className="live-context-reserve passb-enemy-summary" aria-label="Enemy Fight Tendency">
-        <span>ENEMY FIGHT TENDENCY · {summaryEnemyTeam?.name ?? 'ENEMY'}</span>
-        {summaryEnemyTeam && enemyFightProfile ? (
-          <>
-            <div className="passb-enemy-summary-rows">
-              <div className="passb-enemy-summary-axis" title={enemyPace.description}>
-                <span className="passb-enemy-axis-label">Pace</span>
-                <span className={`passb-fight-pill is-${enemyPace.tone}`}>{enemyPace.label}</span>
-                <small className="passb-enemy-axis-rate">
-                  {shortFightRate(enemyFightBuckets?.pre15)}→{shortFightRate(enemyFightBuckets?.post15)}/10m
-                </small>
-              </div>
-              <div className="passb-enemy-summary-axis" title={enemyBehind.description}>
-                <span className="passb-enemy-axis-label">Behind</span>
-                <span className={`passb-fight-pill is-${enemyBehind.tone}`}>{enemyBehind.label}</span>
-                <small className="passb-enemy-axis-rate">
-                  {shortFightRate(enemyFightBuckets?.behind)}{enemyFightBuckets?.behind?.insufficient_sample ? '' : '/10m'}
-                </small>
-              </div>
-              <div className="passb-enemy-summary-axis" title={enemyAhead.description}>
-                <span className="passb-enemy-axis-label">Ahead</span>
-                <span className={`passb-fight-pill is-${enemyAhead.tone}`}>{enemyAhead.label}</span>
-                <small className="passb-enemy-axis-rate">
-                  {shortFightRate(enemyFightBuckets?.ahead)}{enemyFightBuckets?.ahead?.insufficient_sample ? '' : '/10m'}
-                </small>
-              </div>
-            </div>
-            <small>{enemyScope} · {enemyFightProfile.games ?? '—'} games</small>
-          </>
-        ) : (
-          <>
-            <strong>{summaryEnemyTeam ? 'Fight profile unavailable in this slice.' : 'No active enemy profile.'}</strong>
-            <small>{enemyScope}</small>
-          </>
-        )}
-      </aside>
+      ) : nextSlot?.action === 'ban' ? (
+        <div className="draft-suggestion-columns">
+          <DraftSuggestionColumn
+            key={`col-bp-protect:${draftTurnKey}`}
+            title="Own Pick Protection"
+            items={banPhase === 'BP1' ? bp1OwnProtectionSuggestions : denyResponseSuggestions}
+            emptyMessage={ownPicks.length ? 'No qualifying replies target the enemy’s open roles.' : 'No own picks yet — populates once picks start'}
+            action="ban"
+            onChampionAction={onChampionAction}
+            onChampionHover={onChampionHover}
+          />
+          <DraftSuggestionColumn
+            key={`col-bp-common:${draftTurnKey}`}
+            title={`Common Bans vs. ${enemyTeam?.name ?? 'Enemy'}`}
+            headerAction={<div className="draft-header-cues">
+              {lateRoleCue && enemyTeam && <span className="draft-late-role-cue"
+                title={`${enemyTeam.name} normally picks ${lateRoleCue.role} early (${Math.round(lateRoleCue.earlyShare * 100)}% in P1–P3, ${lateRoleCue.games}g) — expect late pocket/counter risk`}>
+                Holding {lateRoleCue.role}
+              </span>}
+              {banPhase === 'BP1' && <InfoTip metric="BP1 Ban Math" lines={bp1BanInfoLines} />}
+            </div>}
+            items={banPhase === 'BP1' ? bp1CommonBanSuggestions : facedBanSuggestions}
+            emptyMessage={`No ${banPhase} faced-ban entries match the enemy’s open roles.`}
+            action="ban"
+            onChampionAction={onChampionAction}
+            onChampionHover={onChampionHover}
+          />
+          <DraftSuggestionColumn
+            key={`col-bp-meta:${draftTurnKey}`}
+            title={useLeagueBp1Fallback
+              ? `Meta bans (no ${yearSlice === 'y2026' ? '2026' : '2025–26'} team data)`
+              : banPhase === 'BP1' ? 'Enemy Comfort Picks' : 'Synergy / Meta Bans'}
+            items={banPhase === 'BP1' ? bp1ThirdBanSuggestions : thirdBanColumn}
+            emptyMessage={banPhase === 'BP1'
+              ? useLeagueBp1Fallback ? 'No available league meta bans in this slice.' : 'No open-role comfort pool entries for this slice.'
+              : `No open-role meta threats meet the ${metaGamesFloor}-game floor.`}
+            note={useLeagueBp1Fallback && leagueVolumeBanSuggestions.length
+              ? 'League-wide role-game volume · not team-specific.'
+              : undefined}
+            action="ban"
+            onChampionAction={onChampionAction}
+            onChampionHover={onChampionHover}
+          />
+        </div>
+      ) : (
+        <div className="draft-suggestion-columns">
+          <p className="draft-suggestion-empty">Draft suggestions are unavailable until a turn is active.</p>
+        </div>
+      )}
     </section>
   )
 }
