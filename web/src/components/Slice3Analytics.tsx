@@ -488,7 +488,7 @@ function BlindabilityEvidence({
   )
 }
 
-function ResponsePatterns({
+export function ResponsePatterns({
   data,
   yearSlice,
   currentPicks,
@@ -498,6 +498,7 @@ function ResponsePatterns({
   responseMode,
   onResponseModeChange,
   onChampionHover,
+  hidePickChoices = false,
 }: {
   data: Slice3YearSlice | null
   yearSlice: YearSlice
@@ -508,13 +509,30 @@ function ResponsePatterns({
   responseMode: 'this_role_only' | 'all_replies'
   onResponseModeChange: (mode: 'this_role_only' | 'all_replies') => void
   onChampionHover: (champion: { key: string; name: string } | null) => void
+  hidePickChoices?: boolean
 }) {
   const [selectedId, setSelectedId] = useState('')
   const [selectedResponseRole, setSelectedResponseRole] = useState<Role | null>(null)
-  const selectedPick = currentPicks.find((pick) => responseId(pick.championKey, pick.rotation) === selectedId)
-    ?? currentPicks[0]
+  const [browseRole, setBrowseRole] = useState<Role>('MID')
+  const rolePatterns = data?.response_modes?.this_role_only ?? []
+  const replyPatterns = data?.response_modes?.all_replies ?? data?.response_patterns ?? []
+  const historicalOptions = (responseMode === 'this_role_only'
+    ? rolePatterns.filter((row) => row.role === browseRole)
+    : replyPatterns.filter((row) => row.replies.some((reply) => reply.role === browseRole)))
+    .sort((left, right) => right.N - left.N || left.champion_name.localeCompare(right.champion_name))
+  const selectedHistorical = historicalOptions.find((row) => responseId(row.champion_key, row.rotation ?? 'P1') === selectedId)
+    ?? historicalOptions[0]
+  const selectedCurrent = currentPicks.find((pick) => responseId(pick.championKey, pick.rotation) === selectedId)
+  const selectedPick = selectedCurrent ?? (selectedHistorical ? {
+    championKey: selectedHistorical.champion_key,
+    championName: selectedHistorical.champion_name,
+    side: 'Blue' as const,
+    rotation: responseMode === 'this_role_only' ? 'P1' : selectedHistorical.rotation ?? 'P1',
+    label: 'Historical',
+    role: selectedHistorical.role ?? browseRole,
+  } : undefined)
   const activeId = selectedPick ? responseId(selectedPick.championKey, selectedPick.rotation) : ''
-  const rolePatterns = selectedPick
+  const selectedRolePatterns = selectedPick
     ? (data?.response_modes?.this_role_only ?? []).filter((row) => row.champion_key === selectedPick.championKey)
     : []
   const allReplies = selectedPick
@@ -522,9 +540,9 @@ function ResponsePatterns({
       row.champion_key === selectedPick.championKey && row.rotation === selectedPick.rotation)
     : undefined
   const availableResponseRoles = responseMode === 'this_role_only'
-    ? roleOptions.filter((role) => rolePatterns.some((row) => row.role === role))
+    ? roleOptions.filter((role) => selectedRolePatterns.some((row) => row.role === role))
     : roleOptions.filter((role) => allReplies?.replies.some((reply) => reply.role === role))
-  const primaryResponseRole = selectedPick?.role ?? [...rolePatterns]
+  const primaryResponseRole = selectedPick?.role ?? [...selectedRolePatterns]
     .sort((left, right) => right.N - left.N)[0]?.role
   const activeResponseRole = selectedResponseRole && availableResponseRoles.includes(selectedResponseRole)
     ? selectedResponseRole
@@ -536,7 +554,7 @@ function ResponsePatterns({
   const liftSampleFloor = yearSlice === 'all' ? 5 : 3
   const pattern: Slice3ResponsePattern | undefined = selectedPick
     ? responseMode === 'this_role_only'
-      ? rolePatterns.find((row) => row.role === activeResponseRole)
+      ? selectedRolePatterns.find((row) => row.role === activeResponseRole)
       : allReplies
     : undefined
   const visibleReplies = responseMode === 'this_role_only'
@@ -580,7 +598,24 @@ function ResponsePatterns({
           ))}
         </div>
       </div>
-      <div className="slice3-pick-chips" role="group" aria-label="Choose a current or Fearless-locked pick for reply history">
+      <div className="slice3-response-selectors">
+        <label>Role first
+          <select value={browseRole} onChange={(event) => { setBrowseRole(event.target.value as Role); setSelectedId(''); setSelectedResponseRole(null) }}>
+            {roleOptions.map((role) => <option value={role} key={role}>{role}</option>)}
+          </select>
+        </label>
+        <label>Champion · most played
+          <select value={selectedCurrent ? '' : selectedHistorical ? responseId(selectedHistorical.champion_key, selectedHistorical.rotation ?? 'P1') : ''}
+            onChange={(event) => { setSelectedId(event.target.value); setSelectedResponseRole(null) }}>
+            <option value="">Choose a historical champion</option>
+            {historicalOptions.map((row) => <option key={responseId(row.champion_key, row.rotation ?? 'P1')}
+              value={responseId(row.champion_key, row.rotation ?? 'P1')}>
+              {row.champion_name}{responseMode === 'all_replies' ? ` · ${row.rotation}` : ''} · {row.N} games
+            </option>)}
+          </select>
+        </label>
+      </div>
+      {!hidePickChoices && <div className="slice3-pick-chips" role="group" aria-label="Choose a current or Fearless-locked pick for reply history">
         {currentPicks.map((pick) => {
           const id = responseId(pick.championKey, pick.rotation)
           const lockedGame = lockedChampions[pick.championKey]
@@ -601,7 +636,7 @@ function ResponsePatterns({
           )
         })}
         {!currentPicks.length && <span className="slice3-no-picks">Lock a pick or select one above to inspect historical replies.</span>}
-      </div>
+      </div>}
       {availableResponseRoles.length > 1 && (
         <div className="slice3-role-pills slice3-flex-role-pills" role="group" aria-label={`${selectedPick?.championName ?? 'Selected champion'} response role`}>
           {availableResponseRoles.map((role) => (
@@ -620,7 +655,7 @@ function ResponsePatterns({
       {!data ? (
         <p className="slice3-empty">Response data unavailable in this bundle.</p>
       ) : !selectedPick ? (
-        <p className="slice3-empty">Select a current pick to inspect its historical replies.</p>
+        <p className="slice3-empty">Choose a role and historical champion, or a current pick, to inspect replies.</p>
       ) : responseMode === 'all_replies' && selectedPick.rotation === 'P6' ? (
         <p className="slice3-empty">Ban Phase 2 next — no immediate pick reply.</p>
       ) : responseMode === 'this_role_only' && !data.response_modes ? (

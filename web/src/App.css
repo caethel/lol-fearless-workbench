@@ -164,7 +164,7 @@
   margin: 8px 0 6px;
   color: #f1f5f7;
   font-size: clamp(24px, 3vw, 32px);
-  font-family: 'Devil Breeze', Inter, ui-sans-serif, sans-serif;
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
   font-weight: 600;
   letter-spacing: -0.035em;
 }
@@ -3356,13 +3356,6 @@ summary:focus-visible {
 }
 
 @media (min-width: 1024px) {
-  .workbench-shell.is-cockpit {
-    height: 100vh;
-    height: 100dvh;
-    min-height: 0;
-    overflow: hidden;
-  }
-
   .workbench-shell.is-cockpit > .app-header,
   .workbench-shell.is-cockpit > .workflow-nav {
     flex: 0 0 auto;
@@ -3375,12 +3368,10 @@ summary:focus-visible {
     flex: 1 1 auto;
     margin: 0;
     padding: 12px 4vw;
-    overflow: hidden;
   }
 
   .cockpit-view {
     width: 100%;
-    height: 100%;
     min-height: 0;
     gap: 9px;
   }
