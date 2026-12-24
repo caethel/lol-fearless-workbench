@@ -1,5 +1,6 @@
 import type { Champion, DraftSlotRoleMatrix, Role, RolePoolChampion, Side, Slice3Duo, Slice3PairStats, Slice3Team, Team, YearSlice } from './sliceData'
-import { MIN_FLEX_SHARE } from './blindRanking'
+import { hasTeamRoleGames, isAvailableForDraft, isViableRole as isSharedViableRole, meetsRoleFloor } from './eligibility'
+import type { DraftTurnKind } from './eligibility'
 
 const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
 
@@ -30,16 +31,9 @@ export function rolePoolPresence(stats: RolePoolChampion | undefined, rolePool: 
 export function isViableRole(champion: Champion, role: Role, yearSlice: YearSlice) {
   const splits = champion.roleSplits?.[yearSlice]
   if (!splits) return false
-  const rankedRoles = roles.map((candidate) => ({ role: candidate, games: splits[candidate].games }))
-    .filter((entry) => entry.games > 0)
-    .sort((left, right) => right.games - left.games || roles.indexOf(left.role) - roles.indexOf(right.role))
-  const primaryRole = rankedRoles[0]?.role
-  const target = rankedRoles.find((entry) => entry.role === role)
-  if (!target || !primaryRole) return false
-  const totalRoleGames = rankedRoles.reduce((total, entry) => total + entry.games, 0)
-  const secondaryGamesFloor = yearSlice === 'all' ? 5 : 2
-  return role === primaryRole || (target.games >= secondaryGamesFloor && totalRoleGames > 0
-    && target.games / totalRoleGames >= MIN_FLEX_SHARE)
+  const roleGames = Object.fromEntries(roles.map((candidate) => [candidate, splits[candidate].games])) as Record<Role, number>
+  const totalChampGames = roles.reduce((total, candidate) => total + roleGames[candidate], 0)
+  return isSharedViableRole({ roleGames, totalChampGames, slice: yearSlice, role })
 }
 
 export const MIN_PAIR_GAMES_ALL = 10
@@ -68,6 +62,7 @@ export type DraftDuoSuggestion = {
   games: number
   wins: number
   leagueGames?: number
+  leagueWins?: number
   synergy?: number
   share?: number
   lift?: number
@@ -75,6 +70,7 @@ export type DraftDuoSuggestion = {
   leagueLift?: number
   score: number
   tier: number
+  staggered?: boolean
 }
 
 type DraftDuoPair = {
@@ -98,12 +94,14 @@ type DraftDuoSuggestionOptions = {
   yearSlice: YearSlice
   phase: 'BP1' | 'BP2' | 'PICK'
   action: 'pick' | 'ban'
+  turnKind?: DraftTurnKind
   actingSide?: Side
   picks: DraftDuoPick[]
   openRoles: ReadonlySet<Role>
   unavailableKeys: ReadonlySet<string>
   canonicalKey?: (key: string) => string
   canPlay?: (key: string, role: Role) => boolean
+  staggered?: boolean
 }
 
 const duoRolePairs: Record<DraftDuoCategory, readonly [Role, Role]> = {
@@ -111,8 +109,6 @@ const duoRolePairs: Record<DraftDuoCategory, readonly [Role, Role]> = {
   'JGL+MID': ['JGL', 'MID'],
 }
 const duoCategoryPriority: DraftDuoCategory[] = ['BOT+SUP', 'JGL+MID']
-const pairGamesFloor = (yearSlice: YearSlice) => yearSlice === 'all' ? MIN_PAIR_GAMES_ALL : MIN_PAIR_GAMES_2026
-const teamGamesFloor = (yearSlice: YearSlice) => yearSlice === 'all' ? MIN_TEAM_PAIR_GAMES_ALL : MIN_TEAM_PAIR_GAMES_2026
 
 function pairMapKey(category: DraftDuoCategory, keyA: string, keyB: string) {
   return `${category}:${keyA}:${keyB}`
@@ -123,6 +119,20 @@ function teamRoleGames(team: Team | undefined, yearSlice: YearSlice, role: Role,
   const pool = team?.rolePools?.[yearSlice]?.[role]
   const match = Object.entries(pool ?? {}).find(([poolKey]) => canonicalKey(poolKey) === key)
   return match?.[1].games ?? 0
+}
+
+function filledRoles(picks: DraftDuoPick[], side: Side | undefined) {
+  return new Set(picks.flatMap((pick) => pick.side === side && pick.role ? [pick.role] : []))
+}
+
+export function isPickableInRole(key: string, role: Role, openRoles: ReadonlySet<Role>,
+  unavailableKeys: ReadonlySet<string>, canPlay: (key: string, role: Role) => boolean, turnKind: DraftTurnKind = 'pick') {
+  return openRoles.has(role) && isAvailableForDraft({ key, turnKind, pickedKeys: unavailableKeys })
+    && canPlay(key, role)
+}
+
+export function isHoldingRolePhase(phase: 'BP1' | 'BP2' | 'PICK', globalPickNumber?: number) {
+  return phase === 'BP2' || (phase === 'PICK' && globalPickNumber !== undefined && globalPickNumber >= 7)
 }
 
 function leagueDirection(pair: DraftDuoPair, anchorIsA: boolean, roleTotals: Partial<Record<Role, number>>) {
@@ -143,8 +153,8 @@ function leagueDirection(pair: DraftDuoPair, anchorIsA: boolean, roleTotals: Par
 }
 
 export function getDraftDuoSuggestions({ pairStats = [], roleTotals = {}, teamStats, teamName = 'Team', team,
-  yearSlice, phase, action, actingSide, picks, openRoles, unavailableKeys, canonicalKey = (key) => key,
-  canPlay = () => true }: DraftDuoSuggestionOptions): DraftDuoSuggestion[] {
+  yearSlice, phase, action, turnKind = action, actingSide, picks, openRoles, unavailableKeys, canonicalKey = (key) => key,
+  canPlay = () => true, staggered = false }: DraftDuoSuggestionOptions): DraftDuoSuggestion[] {
   const pairs = new Map<string, DraftDuoPair>()
   const pairFor = (category: DraftDuoCategory, keyA: string, nameA: string, keyB: string, nameB: string) => {
     const [roleA, roleB] = duoRolePairs[category]
@@ -171,6 +181,11 @@ export function getDraftDuoSuggestions({ pairStats = [], roleTotals = {}, teamSt
   }
 
   const opposingSide = actingSide === 'Blue' ? 'Red' : actingSide === 'Red' ? 'Blue' : undefined
+  const actingFilledRoles = filledRoles(picks, actingSide)
+  const enemyFilledRoles = filledRoles(picks, opposingSide)
+  const rolesOpenOn = (side: Side | undefined) => side === actingSide
+    ? new Set(roles.filter((role) => !actingFilledRoles.has(role)))
+    : side === opposingSide ? new Set(roles.filter((role) => !enemyFilledRoles.has(role))) : openRoles
   const candidates: DraftDuoSuggestion[] = []
   const add = (pair: DraftDuoPair, anchorIsA: boolean, label: DraftDuoLabel, tier: number) => {
     const anchorKey = anchorIsA ? pair.keyA : pair.keyB
@@ -179,17 +194,23 @@ export function getDraftDuoSuggestions({ pairStats = [], roleTotals = {}, teamSt
     const targetKey = anchorIsA ? pair.keyB : pair.keyA
     const targetName = anchorIsA ? pair.nameB : pair.nameA
     const targetRole = anchorIsA ? pair.roleB : pair.roleA
-    if (!openRoles.has(targetRole) || unavailableKeys.has(targetKey) || !canPlay(targetKey, targetRole)) return
+    const sideForLabel = label === 'Breakup' ? opposingSide
+      : label === 'Open duo' && phase === 'BP1' ? opposingSide : actingSide
+    const targetOpen = rolesOpenOn(sideForLabel)
+    if (!isPickableInRole(targetKey, targetRole, targetOpen, unavailableKeys, canPlay, turnKind)) return
+    if (label === 'Steal' && !rolesOpenOn(opposingSide).has(targetRole)) return
+    if (label === 'Open duo' && !targetOpen.has(anchorRole)) return
 
     const leagueMetric = leagueDirection(pair, anchorIsA, roleTotals)
-    const minLeagueGames = pairGamesFloor(yearSlice)
-    const leagueQualified = Boolean(pair.league && pair.league.games >= minLeagueGames
+    const leagueQualified = Boolean(pair.league && meetsRoleFloor(pair.league.games, yearSlice,
+      { all: MIN_PAIR_GAMES_ALL, y2026: MIN_PAIR_GAMES_2026 })
       && leagueMetric && leagueMetric.share >= MIN_PAIR_SHARE && leagueMetric.lift >= MIN_AFFINITY_LIFT)
     const teamGames = pair.team?.games ?? 0
     const anchorTeamGames = teamRoleGames(team, yearSlice, anchorRole, anchorKey, canonicalKey)
     const teamShare = anchorTeamGames > 0 ? teamGames / anchorTeamGames : undefined
-    const teamQualified = Boolean(pair.team && teamGames >= teamGamesFloor(yearSlice)
-      && anchorTeamGames > 0 && teamShare !== undefined && teamShare >= MIN_TEAM_ANCHOR_SHARE)
+    const teamQualified = Boolean(pair.team && meetsRoleFloor(teamGames, yearSlice,
+      { all: MIN_TEAM_PAIR_GAMES_ALL, y2026: MIN_TEAM_PAIR_GAMES_2026 })
+      && hasTeamRoleGames(anchorTeamGames) && teamShare !== undefined && teamShare >= MIN_TEAM_ANCHOR_SHARE)
     if (!leagueQualified && !teamQualified) return
 
     const source = teamQualified ? 'team' : 'league'
@@ -212,6 +233,7 @@ export function getDraftDuoSuggestions({ pairStats = [], roleTotals = {}, teamSt
       games,
       wins,
       leagueGames: pair.league?.games,
+      leagueWins: pair.league?.wins,
       synergy: pair.league?.synergy ?? pair.team?.synergy,
       share: source === 'team' ? teamShare : leagueMetric?.share,
       lift,
@@ -219,48 +241,58 @@ export function getDraftDuoSuggestions({ pairStats = [], roleTotals = {}, teamSt
       leagueLift: leagueMetric?.lift,
       score,
       tier,
+      staggered: label === 'Open duo' && phase === 'PICK' ? staggered : false,
     })
   }
 
-  const openStarter = phase === 'BP1' || (phase === 'PICK' && picks.length === 0)
-  if (openStarter) {
-    const targetSide = phase === 'BP1' ? opposingSide : actingSide
+  if (phase === 'BP1' || phase === 'PICK') {
+    const targetSide = phase === 'BP1' && action === 'ban' ? opposingSide : actingSide
+    const targetOpenRoles = rolesOpenOn(targetSide)
     if (targetSide) {
       for (const pair of pairs.values()) {
-        if (unavailableKeys.has(pair.keyA) || unavailableKeys.has(pair.keyB)) continue
+        if (unavailableKeys.has(pair.keyA) || unavailableKeys.has(pair.keyB)
+          || !targetOpenRoles.has(pair.roleA) || !targetOpenRoles.has(pair.roleB)
+          || !canPlay(pair.keyA, pair.roleA) || !canPlay(pair.keyB, pair.roleB)) continue
         for (const anchorIsA of [true, false]) {
           const anchorSide = leagueDirection(pair, anchorIsA, roleTotals)
-          if (!anchorSide || !pair.league || pair.league.games < pairGamesFloor(yearSlice)
+          if (!anchorSide || !pair.league || !meetsRoleFloor(pair.league.games, yearSlice,
+            { all: MIN_PAIR_GAMES_ALL, y2026: MIN_PAIR_GAMES_2026 })
             || anchorSide.share < MIN_PAIR_SHARE || anchorSide.lift < MIN_AFFINITY_LIFT) continue
-          const targetRole = anchorIsA ? pair.roleB : pair.roleA
-          if (openRoles.has(targetRole)) add(pair, anchorIsA, 'Open duo', 4)
+          add(pair, anchorIsA, 'Open duo', 4)
         }
       }
     }
-  } else {
-    for (const pair of pairs.values()) {
-      const aPick = picks.find((pick) => canonicalKey(pick.key) === pair.keyA && pick.role === pair.roleA)
-      const bPick = picks.find((pick) => canonicalKey(pick.key) === pair.keyB && pick.role === pair.roleB)
-      if (aPick && !bPick && !unavailableKeys.has(pair.keyB)) {
-        if (phase === 'BP2' && aPick.side === opposingSide) add(pair, true, 'Breakup', pair.category === 'BOT+SUP' ? 1 : 2)
-        else if (action === 'pick' && aPick.side === actingSide) add(pair, true, 'Pairs', pair.category === 'BOT+SUP' ? 1 : 3)
-        else if (action === 'pick' && aPick.side === opposingSide) add(pair, true, 'Steal', pair.category === 'BOT+SUP' ? 2 : 3)
-      }
-      if (bPick && !aPick && !unavailableKeys.has(pair.keyA)) {
-        if (phase === 'BP2' && bPick.side === opposingSide) add(pair, false, 'Breakup', pair.category === 'BOT+SUP' ? 1 : 2)
-        else if (action === 'pick' && bPick.side === actingSide) add(pair, false, 'Pairs', pair.category === 'BOT+SUP' ? 1 : 3)
-        else if (action === 'pick' && bPick.side === opposingSide) add(pair, false, 'Steal', pair.category === 'BOT+SUP' ? 2 : 3)
-      }
+  }
+  for (const pair of pairs.values()) {
+    const aPick = picks.find((pick) => canonicalKey(pick.key) === pair.keyA && pick.role === pair.roleA)
+    const bPick = picks.find((pick) => canonicalKey(pick.key) === pair.keyB && pick.role === pair.roleB)
+    if (aPick && !bPick) {
+      if (phase === 'BP2' && action === 'ban' && aPick.side === opposingSide) add(pair, true, 'Breakup', pair.category === 'BOT+SUP' ? 1 : 2)
+      else if (action === 'pick' && aPick.side === actingSide) add(pair, true, 'Pairs', pair.category === 'BOT+SUP' ? 1 : 3)
+      else if (action === 'pick' && aPick.side === opposingSide) add(pair, true, 'Steal', pair.category === 'BOT+SUP' ? 2 : 3)
+    }
+    if (bPick && !aPick) {
+      if (phase === 'BP2' && action === 'ban' && bPick.side === opposingSide) add(pair, false, 'Breakup', pair.category === 'BOT+SUP' ? 1 : 2)
+      else if (action === 'pick' && bPick.side === actingSide) add(pair, false, 'Pairs', pair.category === 'BOT+SUP' ? 1 : 3)
+      else if (action === 'pick' && bPick.side === opposingSide) add(pair, false, 'Steal', pair.category === 'BOT+SUP' ? 2 : 3)
     }
   }
 
   const categoryOrder = (category: DraftDuoCategory) => duoCategoryPriority.indexOf(category)
   const sourceOrder = (source: DraftDuoSuggestion['source']) => source === 'team' ? 0 : 1
   const seen = new Set<string>()
+  const seenOpenPairs = new Set<string>()
   return candidates.sort((left, right) => left.tier - right.tier || categoryOrder(left.category) - categoryOrder(right.category)
     || sourceOrder(left.source) - sourceOrder(right.source) || right.score - left.score || right.games - left.games
     || right.wins / right.games - left.wins / left.games)
     .filter((candidate) => {
+      if (candidate.label === 'Open duo') {
+        const pairKey = pairMapKey(candidate.category,
+          candidate.anchorRole === duoRolePairs[candidate.category][0] ? candidate.anchorKey : candidate.championKey,
+          candidate.anchorRole === duoRolePairs[candidate.category][1] ? candidate.anchorKey : candidate.championKey)
+        if (seenOpenPairs.has(pairKey)) return false
+        seenOpenPairs.add(pairKey)
+      }
       const key = `${candidate.championKey}:${candidate.role}`
       if (seen.has(key)) return false
       seen.add(key)

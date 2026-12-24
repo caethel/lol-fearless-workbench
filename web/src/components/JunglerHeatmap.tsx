@@ -134,7 +134,7 @@ export default function JunglerHeatmap({
   const density = decodedKde && decodedKde.encoded === selectedData?.kdeBase64 ? decodedKde.density : undefined
   const draftedLaneIcons = useMemo(() => {
     const roleIndexes: Record<Side, number> = { Blue: 0, Red: 0 }
-    return picks.map((pick) => {
+    const markers = picks.map((pick) => {
       const sideForPick = pick.side
       const fallbackRole = roles[roleIndexes[sideForPick] % roles.length]
       roleIndexes[sideForPick] += 1
@@ -142,6 +142,16 @@ export default function JunglerHeatmap({
       const position = lanePositions[sideForPick][role]
       const teamName = sideForPick === 'Blue' ? blueTeamName : redTeamName
       return { pick, role, position, teamName }
+    })
+    return markers.map((marker) => {
+      if (marker.role !== 'BOT' && marker.role !== 'SUP') return marker
+      const partnerRole = marker.role === 'BOT' ? 'SUP' : 'BOT'
+      const partner = markers.find((entry) => entry.pick.side === marker.pick.side && entry.role === partnerRole)
+      if (!partner || Math.hypot(marker.position.x - partner.position.x, marker.position.y - partner.position.y) >= 0.12) return marker
+      const offset = marker.pick.side === 'Blue'
+        ? { x: marker.role === 'BOT' ? 0.02 : -0.02, y: 0 }
+        : { x: 0, y: marker.role === 'BOT' ? 0.02 : -0.02 }
+      return { ...marker, position: { x: marker.position.x + offset.x, y: marker.position.y + offset.y } }
     })
   }, [blueTeamName, picks, redTeamName])
 

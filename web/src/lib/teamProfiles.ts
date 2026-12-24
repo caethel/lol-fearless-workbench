@@ -1,5 +1,6 @@
 import type { Role, YearSlice } from './sliceData'
 import { MIN_FLEX_SHARE, wilsonLB } from './blindRanking'
+import { normalizeChampionKey } from './eligibility'
 
 export type FightBucketName = 'pre15' | 'post15' | 'behind' | 'ahead'
 
@@ -110,7 +111,7 @@ export async function loadTeamProfiles(): Promise<TeamProfiles | null> {
 }
 
 export function normalizeChampionName(name: string) {
-  return name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  return normalizeChampionKey(name)
 }
 
 export function getTeamFightProfile(profiles: TeamProfiles | null, yearSlice: YearSlice, teamId: string) {

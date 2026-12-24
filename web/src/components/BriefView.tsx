@@ -5,6 +5,7 @@ import JunglerHeatmap from './JunglerHeatmap'
 import { formatBalanceCaption, formatDirectionalPp, getFightTagPresentation } from './PassBInsights'
 import { liveBalanceReadout } from '../lib/liveBalance'
 import { damageTypeForChampion, type DamageType } from '../lib/damageType'
+import { commitSelectedWinner } from '../lib/briefWinner'
 import InfoTip from './InfoTip'
 import { getBalanceCoefficient, getTeamFightProfile, type TeamProfiles } from '../lib/teamProfiles'
 import type { Role, Side, Team, YearSlice } from '../lib/sliceData'
@@ -41,6 +42,7 @@ type BriefViewProps = {
   note: string
   onNotesChange: (note: string) => void
   onCommit: (handoff: Handoff) => void
+  onCommitWinner: (winner: Side) => void
   onNavigate: (destination: 'prep' | 'draft') => void
   onStartNewSeries: () => void
   onContinueToSeries: () => void
@@ -96,7 +98,7 @@ function BalanceDrivers({ picks, profiles, yearSlice, axis }: {
   }).sort((left, right) => Math.abs(right.value) - Math.abs(left.value)).slice(0, 3)
   return <div className="brief-balance-drivers" aria-label={`${axis} Ridge drivers`}>
     <span>Top Ridge drivers</span>
-    {drivers.length ? drivers.map((driver) => <span key={`${driver.championKey}:${driver.side}`}>
+    {drivers.length ? drivers.map((driver) => <span className="brief-balance-driver-chip" key={`${driver.championKey}:${driver.side}`}>
       {driver.championName} · {driver.role} <b className={driver.value > 0 ? 'is-blue' : driver.value < 0 ? 'is-red' : 'is-neutral'}>{formatDirectionalPp(driver.value)}</b> · {driver.side}
     </span>) : <span>Role coefficients unavailable for these picks.</span>}
   </div>
@@ -136,6 +138,7 @@ export default function BriefView({
   note,
   onNotesChange,
   onCommit,
+  onCommitWinner,
   onNavigate,
   onStartNewSeries,
   onContinueToSeries,
@@ -215,6 +218,11 @@ export default function BriefView({
       : holderChoice === 'First' ? holder : otherTeam
     onCommit({ winner, nextBlueTeam, firstPickingTeam })
     onNavigate(destination)
+  }
+
+  function continueToSeries() {
+    commitSelectedWinner(winner, onCommitWinner)
+    onContinueToSeries()
   }
 
   const blueName = blueTeam?.name ?? 'Blue'
@@ -333,7 +341,7 @@ export default function BriefView({
       </section>
       <footer className="prep-footer brief-continue-footer">
         <div className="prep-continue-group">
-          <button type="button" onClick={onContinueToSeries}>Continue to Series Tradeoffs →</button>
+          <button type="button" onClick={continueToSeries}>Continue to Series Tradeoffs →</button>
         </div>
       </footer>
     </div>

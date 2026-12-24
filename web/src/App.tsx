@@ -20,6 +20,7 @@ import { damageTypeForChampion, type DamageType } from './lib/damageType'
 import { getTeamFightProfile, loadTeamProfiles, type TeamProfiles } from './lib/teamProfiles'
 import { loadObjectivePriority, type ObjectivePriorityData } from './lib/objectivePriority'
 import { hasLaterGameProgress, keepThroughGame } from './lib/seriesProgress'
+import { isAvailableForDraft } from './lib/eligibility'
 import {
   parseSliceData,
   type Champion,
@@ -114,7 +115,7 @@ function championSupportsRole(champion: Champion, role: Role, yearSlice: YearSli
 }
 
 const damageTypeOrder: DamageType[] = ['AD', 'AP', 'Hybrid', 'Tank/Utility']
-const damageTypeLabels: Record<DamageType, string> = { AD: 'AD', AP: 'AP', Hybrid: 'Hybrid', 'Tank/Utility': 'Tank' }
+const damageTypeLabels: Record<DamageType, string> = { AD: 'AD', AP: 'AP', Hybrid: 'Hybrid', 'Tank/Utility': 'Tank/Util' }
 
 function DraftDamageMix({ draft, side }: {
   draft: DraftAction[]
@@ -464,6 +465,12 @@ function App() {
       .flatMap(([, actions]) => actions.filter((action) => action.action === 'pick')
         .map((action) => action.championKey)),
   ), [activeGame, drafts])
+  const championAvailable = useCallback((key: string, turnKind: DraftAction['action'] = nextSlot?.action ?? 'pick',
+    actions: DraftAction[] = currentDraft, fearlessLocks: ReadonlySet<string> = lockedChampionKeys) =>
+    isAvailableForDraft({ key, turnKind,
+      bannedKeys: new Set(actions.filter((action) => action.action === 'ban').map((action) => action.championKey)),
+      pickedKeys: new Set(actions.filter((action) => action.action === 'pick').map((action) => action.championKey)),
+      fearlessLockedKeys: fearlessLocks }), [currentDraft, lockedChampionKeys, nextSlot?.action])
   const lockedChampionGames = useMemo(() => {
     const games = new Map<string, number>()
     Object.entries(drafts).forEach(([game, actions]) => {
@@ -485,7 +492,6 @@ function App() {
     return action ? [{ championKey: key, championName: action.championName, game,
       team: teamNameForSide(action.side, game), role: action.role ?? 'TBD' }] : []
   }), [drafts, lockedChampionDetails, teamNameForSide])
-  const usedChampionKeys = useMemo(() => new Set(currentDraft.map((action) => action.championKey)), [currentDraft])
   const currentPickChoices = useMemo<Slice3PickChoice[]>(() => [
     ...pickDisplaySlots.flatMap((slot, index) => {
       const action = currentDraft[slot.index]
@@ -525,9 +531,9 @@ function App() {
   [activeRole, champions, exactChampionSearch, yearSlice])
   const visibleChampions = useMemo(() => filteredChampions.filter((champion) => {
     if (!hideUnavailable) return true
-    const unavailable = lockedChampionKeys.has(champion.key) || usedChampionKeys.has(champion.key)
+    const unavailable = !championAvailable(champion.key)
     return !unavailable || champion.name.toLowerCase() === exactChampionSearch
-  }), [exactChampionSearch, filteredChampions, hideUnavailable, lockedChampionKeys, usedChampionKeys])
+  }), [championAvailable, exactChampionSearch, filteredChampions, hideUnavailable])
   const currentDraftByChampion = useMemo(() => new Map(currentDraft.map((action) => [action.championKey, action])), [currentDraft])
   const pickerUsageByKey = useMemo(() => new Map(visibleChampions.map((champion) => [
     champion.key, championPickerUsage(champion, yearSlice, activeRole),
@@ -569,9 +575,7 @@ function App() {
       : championHighestRole(hoveredBalanceChampion, yearSlice)
     : undefined
   const balanceHover = hoveredBalanceChampion && nextSlot?.action === 'pick'
-    && !usedChampionKeys.has(hoveredBalanceChampion.key)
-    && !lockedChampionKeys.has(hoveredBalanceChampion.key)
-    && !bannedChampionKeys.has(hoveredBalanceChampion.key)
+    && championAvailable(hoveredBalanceChampion.key, 'pick')
     ? {
       champion: hoveredBalanceChampion,
       role: hoveredBalanceRole === 'TBD' ? undefined : hoveredBalanceRole,
@@ -580,13 +584,12 @@ function App() {
     : null
 
   const handleChampionHover = useCallback((champion: { key: string; name: string } | null) => {
-    if (champion && (usedChampionKeys.has(champion.key) || lockedChampionKeys.has(champion.key)
-      || (nextSlot?.action === 'pick' && bannedChampionKeys.has(champion.key)))) {
+    if (champion && !championAvailable(champion.key)) {
       setHoveredChampion(null)
       return
     }
     setHoveredChampion(champion)
-  }, [bannedChampionKeys, lockedChampionKeys, nextSlot?.action, usedChampionKeys])
+  }, [championAvailable])
 
   function chooseFormat(nextFormat: SeriesFormat) {
     setFormat(nextFormat)
@@ -663,22 +666,17 @@ function App() {
   const chooseChampion = useCallback((champion: Champion, preferredRole?: Role) => {
     const actions = drafts[activeGame] ?? emptyDraftActions
     const slot = draftSlots[actions.length]
-    if (!slot || actions.some((action) => action.championKey === champion.key)) return
-    if (slot.action === 'pick' && (lockedChampionKeys.has(champion.key) || bannedChampionKeys.has(champion.key))) return
+    if (!slot || !championAvailable(champion.key, slot.action, actions)) return
     if (!confirmLaterProgressInvalidation()) return
     setDrafts((previous) => {
       const previousActions = previous[activeGame] ?? emptyDraftActions
-      const nextSlot = draftSlots[previousActions.length]
-      if (!nextSlot || previousActions.some((action) => action.championKey === champion.key)) return previous
-
       const lockedKeys = new Set(Object.entries(previous)
         .filter(([game]) => Number(game) < activeGame)
         .flatMap(([, gameActions]) => gameActions
           .filter((action) => action.action === 'pick')
           .map((action) => action.championKey)))
-      const bannedKeys = new Set(previousActions.filter((action) => action.action === 'ban').map((action) => action.championKey))
-      if (nextSlot.action === 'pick' && (lockedKeys.has(champion.key) || bannedKeys.has(champion.key))) return previous
-
+      const nextSlot = draftSlots[previousActions.length]
+      if (!nextSlot || !championAvailable(champion.key, nextSlot.action, previousActions, lockedKeys)) return previous
       const assignedRole = preferredRole && nextSlot.action === 'pick'
         && championSupportsRole(champion, preferredRole, yearSlice)
         ? preferredRole
@@ -697,7 +695,7 @@ function App() {
     setSearch('')
     setActiveRole('ALL')
     setHoveredChampion(null)
-  }, [activeGame, activeRole, bannedChampionKeys, confirmLaterProgressInvalidation, draftSlots, drafts, lockedChampionKeys, yearSlice])
+  }, [activeGame, activeRole, championAvailable, confirmLaterProgressInvalidation, draftSlots, drafts, yearSlice])
 
   const chooseChampionByKey = useCallback((championKey: string, preferredRole?: Role) => {
     const champion = champions.find((item) => item.key === championKey)
@@ -709,11 +707,10 @@ function App() {
     return <ChampionPickerRow key={champion.key} champion={champion}
       usage={pickerUsageByKey.get(champion.key) ?? { games: 0, wins: 0 }}
       lockedGame={lockedGame} currentAction={currentDraftByChampion.get(champion.key)}
-      isDisabled={!nextSlot || usedChampionKeys.has(champion.key)
-        || (nextSlot.action === 'pick' && lockedGame !== undefined)}
+      isDisabled={!nextSlot || !championAvailable(champion.key, nextSlot.action)}
       onPick={chooseChampion} onHover={handleChampionHover} />
   }), [chooseChampion, currentDraftByChampion, handleChampionHover, lockedChampionGames, nextSlot,
-    pickerUsageByKey, usedChampionKeys, visibleChampions])
+    pickerUsageByKey, championAvailable, visibleChampions])
 
   function setPickRole(index: number, nextRole: Role | 'TBD') {
     const action = currentDraft[index]
@@ -1215,6 +1212,9 @@ function App() {
                 setGameSideSwaps((current) => ({ ...current, [nextGame]: teamIdentityForSide(nextBlueTeam) !== teamAIdentity }))
                 setFirstPickingSides((current) => ({ ...current, [nextGame]: firstPickingTeam === nextBlueTeam ? 'Blue' : 'Red' }))
               }}
+              onCommitWinner={(winner) => setGameWinners((current) => ({
+                ...current, [activeGame]: teamIdentityForSide(winner),
+              }))}
               onNavigate={(destination) => {
                 if ((drafts[activeGame + 1] ?? []).length) { window.alert('Reset the next game before changing its handoff.'); return }
                 setActiveGame(activeGame + 1)

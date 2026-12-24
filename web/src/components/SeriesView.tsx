@@ -108,7 +108,7 @@ export default function SeriesView({
       <div className="series-section-heading"><div><span>01</span><h2 id="series-burned-title">What You Burned vs. What They Burned</h2></div>
         {showExplanations && <p>Fearless locks are permanent across both teams; bans do not count. Current-game picks are provisional until the game ends.</p>}</div>
       {!locks.length ? <p className="series-empty series-empty-callout">No game has picks locked in yet. Picks will appear here as drafts are recorded.</p>
-        : <div className="series-team-grid">{teams.map(renderTeamLocks)}</div>}
+        : <div className="series-team-grid series-burned-team-grid">{teams.map(renderTeamLocks)}</div>}
       {showExplanations && locks.length > 0 && !currentGameHasPicks && <p className="series-caption">Showing recorded Fearless locks through G{activeGame}.</p>}
       {showExplanations && locks.length > 0 && currentGameHasPicks && <p className="series-caption">Includes G{activeGame} picks as provisional locks for the next game.</p>}
     </section>

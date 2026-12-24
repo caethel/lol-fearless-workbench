@@ -1,12 +1,13 @@
 import type { Champion, Role, Team, YearSlice } from './sliceData'
+import { hasTeamRoleGames, isAvailableForDraft, isViableRole, meetsRoleFloor } from './eligibility'
+
+export { MIN_FLEX_SHARE } from './eligibility'
 
 export const WILSON_Z = 1.96
 export const WILSON_WEIGHT = 0.6
 export const VOLUME_WEIGHT = 0.3
 export const FLEX_WEIGHT = 0.1
 export const MIN_TEAM_BLIND_SCORE = 0.4
-export const MIN_FLEX_SHARE = 0.10
-
 const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
 
 export type BlindRankingRow = {
@@ -62,9 +63,6 @@ export function wilsonLB(wins: number, n: number, z = WILSON_Z): number {
   return Math.max(0, Math.min(1, lowerBound))
 }
 
-function includesKey(keys: ReadonlySet<string> | undefined, key: string) {
-  return Boolean(keys && (keys.has(key) || keys.has(key.toLowerCase())))
-}
 
 function compareCandidates(left: Candidate, right: Candidate) {
   return left.rankTier - right.rankTier
@@ -83,8 +81,7 @@ function scoreBlindCandidates({
   picked,
   locked,
 }: BlindRankingOptions): RankedCandidates {
-  const eligibilityFloor = yearSlice === 'all' ? 20 : 8
-  const flexPlayFloor = yearSlice === 'all' ? 5 : 2
+  const roleFloor = { all: 20, y2026: 8 }
   const recentGamesFloor = 3
   const teamTotalGames = yearSlice === 'y2026'
     ? team?.gamesPlayedByYear['2026'] ?? 0
@@ -99,21 +96,20 @@ function scoreBlindCandidates({
   ]
 
   const viable = champions.flatMap((champion) => {
-    if (includesKey(banned, champion.key) || includesKey(picked, champion.key) || includesKey(locked, champion.key)) return []
+    if (!isAvailableForDraft({ key: champion.key, turnKind: 'pick', bannedKeys: banned,
+      pickedKeys: picked, fearlessLockedKeys: locked })) return []
     return Array.from(openRoles).flatMap((role) => {
       const stats = champion.roleSplits?.[yearSlice]?.[role]
-      if (!stats || stats.games < eligibilityFloor) return []
+      const roleGames = Object.fromEntries(roles.map((candidateRole) => [candidateRole,
+        champion.roleSplits?.[yearSlice]?.[candidateRole]?.games ?? 0])) as Record<Role, number>
+      const totalChampGames = roles.reduce((total, candidateRole) => total + roleGames[candidateRole], 0)
+      if (!stats || !meetsRoleFloor(stats.games, yearSlice, roleFloor)
+        || !isViableRole({ roleGames, totalChampGames, slice: yearSlice, role })) return []
 
-      const flexRoles = roles.filter((otherRole) => {
-        if (otherRole === role || !openRoles.has(otherRole)) return false
-        const otherGames = champion.roleSplits?.[yearSlice]?.[otherRole]?.games ?? 0
-        const totalRoleGames = roles.reduce((total, candidateRole) =>
-          total + (champion.roleSplits?.[yearSlice]?.[candidateRole]?.games ?? 0), 0)
-        return otherGames >= flexPlayFloor && totalRoleGames > 0
-          && otherGames / totalRoleGames >= MIN_FLEX_SHARE
-      })
+      const flexRoles = roles.filter((otherRole) => otherRole !== role && openRoles.has(otherRole)
+        && isViableRole({ roleGames, totalChampGames, slice: yearSlice, role: otherRole }))
       const teamGames = team?.rolePools?.[yearSlice]?.[role]?.[champion.key]?.games ?? 0
-      const isTeamPool = teamGames >= teamPoolGamesFloor
+      const isTeamPool = hasTeamRoleGames(teamGames, teamPoolGamesFloor)
       const recentGames = champion.roleSplits?.y2026?.[role]?.games ?? 0
       return [{
         champ: champion.name,

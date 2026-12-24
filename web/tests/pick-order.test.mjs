@@ -22,7 +22,7 @@ function renderPrepView(PrepView, team, filter = 'all_games') {
   let stateIndex = 0
   internals.H = {
     useState: (initial) => {
-      const value = stateIndex === 1 ? filter : typeof initial === 'function' ? initial() : initial
+      const value = stateIndex === 2 ? filter : typeof initial === 'function' ? initial() : initial
       stateIndex += 1
       return [value, () => {}]
     },
