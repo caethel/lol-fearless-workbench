@@ -149,7 +149,7 @@ function FightTendencyCard({
               </div>
               <strong>{fightRateText(bucket, leagueRate)}</strong>
               <small className="passb-fight-metric-detail">
-                <span>{presentation.description}</span>
+                <span className="ui-explanation">{presentation.description}</span>
                 {metric.killShare && typeof killShare === 'number' && !bucket?.insufficient_sample
                   ? <span>Kill share {killShare.toFixed(1)}%</span>
                   : null}
@@ -174,10 +174,14 @@ export const FightTendencyPanel = memo(function FightTendencyPanel({ profiles, y
             <InfoTip
               metric="Fight Tendency method"
               lines={[
+                'Shows whether this team fights more or less than the average pro team.',
+                'Compare their pace overall, when ahead, and when behind.',
+              ]}
+              details={[
                 'Kills within a 15-second rolling/chained window count as one fight for each team.',
-                'Rates are normalized by minutes exposed; cells below the 20-minute floor are shown as <20m exposure.',
+                'Rates are fights per 10 minutes exposed in each gold state (±1,000g), compared with the active slice league average; fewer than 20 minutes is insufficient.',
+                'Fight pace reflects both teams and draft context, not isolated roster skill.',
                 'League-wide Behind and Ahead fight rates are symmetric by construction: they use the same total fight count and exposure.',
-                'Tags describe the selected slice relative to its league baseline; they are not isolated measures of roster skill.',
               ]}
             />
           </div>
@@ -254,6 +258,7 @@ function BalanceBar({ label, value, ghostValue, showGhost }: {
   const ghostWidth = Math.abs(ghostPosition - 50)
   const baselineLabel = formatDirectionalPp(value)
   const previewLabel = formatDirectionalPp(ghostValue)
+  const displayLabel = baselineLabel === '0.0 pp' ? 'Even · 0.0 pp' : baselineLabel
   return (
     <div className="passb-balance-row" aria-label={showGhost
       ? `${label}: baseline ${baselineLabel}; preview ${previewLabel}`
@@ -272,19 +277,10 @@ function BalanceBar({ label, value, ghostValue, showGhost }: {
       </div>
       <b className={`passb-balance-value ${balanceTone(value)}`}
         title={showGhost ? `Baseline ${baselineLabel}; hover preview ${previewLabel}` : baselineLabel}>
-        {showGhost ? `Base ${baselineLabel.replace(' pp', '')}` : baselineLabel}
+        {showGhost ? `Base ${baselineLabel.replace(' pp', '')}` : displayLabel}
       </b>
     </div>
   )
-}
-
-function logisticSummary(profiles: TeamProfiles | null, year: '2025' | '2026') {
-  const metrics = profiles?.meta?.logistic?.[year]
-  if (!metrics) return `${year} logistic metrics unavailable.`
-  const auroc = typeof metrics.auroc === 'number' ? metrics.auroc.toFixed(3) : '—'
-  const brier = typeof metrics.brier === 'number' ? metrics.brier.toFixed(3) : '—'
-  const games = typeof metrics.games_used === 'number' ? metrics.games_used.toLocaleString('en-US') : '—'
-  return `${year} logistic: AUROC ${auroc} · Brier ${brier} · ${games} games_used.`
 }
 
 export function LiveTeamBalance({
@@ -311,16 +307,15 @@ export function LiveTeamBalance({
     : formatBalanceCaption(earlyValue, lateValue)
   const metadata = profiles?.meta
   const modelGames = profiles?.[yearSlice]?.live_team_balance?.games_used
-  const featureList = metadata?.logistic_model?.features ?? metadata?.features_at_15m ?? []
   const infoLines = [
+    'Past games show how the drafted picks lean early (0–15m) and late (15m+).',
+    'Blue fills left, Red fills right. Hover a champion to preview its swing.',
+  ]
+  const infoDetails = [
+    'Additive Ridge regression sums 10 champion-role slots (Blue − Red), shrunk toward 0. Base is locked picks; hover shows directional Δ (change) in pp (percentage points).',
+    `Missing or unfilled slots contribute 0; coefficients need ≥ ${BALANCE_MIN_GAMES} games. Bars cap at ±20 pp; numbers remain uncapped.`,
     `Ridge alpha: ${metadata?.ridge?.alpha ?? 'unavailable'}; ${yearSlice === 'y2026' ? '2026' : 'all-slice'} coefficient fit games_used: ${modelGames ?? metadata?.ridge?.games_used ?? 'unavailable'}.`,
-    logisticSummary(profiles, '2025'),
-    logisticSummary(profiles, '2026'),
-    `Features used at 15:00: ${featureList.length ? featureList.join(', ') : 'unavailable'}.`,
-    'xp_diff and baron_active were excluded at 15:00 because they were unavailable in the inspected snapshots.',
-    `Only role coefficients with at least ${BALANCE_MIN_GAMES} games are modeled; missing or lower-sample slots contribute 0.0 pp.`,
-    'These bars are additive baseline tendencies, not team-skill ratings or matchup win probabilities; synergies and comp shape are excluded.',
-    'Track markers are visually capped at ±20 pp; the numeric readouts show the exact uncapped sums.',
+    'This historical baseline excludes synergies, composition shape and live game state.',
   ]
 
   return (
@@ -330,8 +325,9 @@ export function LiveTeamBalance({
           <span className="eyebrow">{blueTeam?.name ?? 'Blue'} vs. {redTeam?.name ?? 'Red'} · {yearSlice === 'y2026' ? '2026 ONLY' : 'ALL (25–26)'}</span>
           <div className="infotip-heading">
             <h2 id="passb-balance-title">Live Team Balance</h2>
-            <InfoTip metric="Additive Live Team Balance" lines={infoLines} />
+            <InfoTip metric="Additive Live Team Balance" lines={infoLines} details={infoDetails} />
           </div>
+          <p className="ui-explanation coaching-caption passb-balance-coach-caption">Historical baseline of how drafted picks lean early (0–15m) and late (15m+); Blue fills left, Red fills right.</p>
         </div>
       </header>
       <div className="passb-balance-slot-counts">
@@ -345,8 +341,8 @@ export function LiveTeamBalance({
         <span />
       </div>
       <div className="passb-balance-rows">
-        <BalanceBar label="0–15m Early Lead Built" value={earlyValue} ghostValue={earlyGhost} showGhost={Boolean(hover)} />
-        <BalanceBar label="15m+ Late Conversion" value={lateValue} ghostValue={lateGhost} showGhost={Boolean(hover)} />
+        <BalanceBar label="Early (0–15m)" value={earlyValue} ghostValue={earlyGhost} showGhost={Boolean(hover)} />
+        <BalanceBar label="Late (15m+)" value={lateValue} ghostValue={lateGhost} showGhost={Boolean(hover)} />
       </div>
       <p className="passb-balance-caption" aria-live="polite">{balanceCaption}</p>
     </section>

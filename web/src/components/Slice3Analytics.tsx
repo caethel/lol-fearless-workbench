@@ -198,9 +198,6 @@ function BlindabilityScatter({
   const m = hyperparameters?.m ?? 20
   const mPair = hyperparameters?.m_pair ?? 10
   const beta = hyperparameters?.beta ?? 1
-  const safetyExplanation = downsideMethod
-    ? `Matchup safety compares results with what each champion’s usual strength would suggest. Only worse-than-expected losses count, with popular enemy picks weighted more; observed pairs are pulled toward no extra risk using ${mPair} pseudo-games.`
-    : 'This older bundle uses its previous matchup-risk values, without adjusting for the champions’ expected strengths.'
   const labelIds = [...new Set([
     ...blindablePicks.slice(0, 3).map(pointId),
     ...(selected ? [pointId(selected)] : []),
@@ -221,10 +218,14 @@ function BlindabilityScatter({
             <InfoTip
               metric="Blindability 2×2"
               lines={[
-                `Vertical win rate vs. average compares this pick with the average for its side, then pulls small samples toward 0% using ${m} prior games.`,
-                safetyExplanation,
-                `Circle size is games played. Top Blinds ranks win-rate edge minus a counter-risk penalty (current penalty multiplier ${beta}).`,
-                `The rail normally requires n ≥ ${railMinGames}; if fewer than 6 picks qualify, it falls back to the scatter minimum of n ≥ ${minGames}.`,
+                'Compare each pick’s results with the team’s average for that side, and see how often opponents punish it.',
+                'Larger circles mean more games; the shortlist favors stronger results with less counter risk.',
+              ]}
+              details={[
+                `Win edge: Δ_EB = Σ(y − p_base(side)) / (n + m). y = 1 for a win and 0 for a loss; p_base = same-slice win rate for that side; n = champion games; m = prior games (${m}; default 20).`,
+                `Downside = √Σ q(e) × min(0, excess Δ)²; q(e) weights observed enemy picks by frequency. Excess Δ is the observed pair result minus its expected result, shrunk by n_pair / (n_pair + m_pair), where m_pair = ${mPair} (default 10). Unobserved pairs have zero weight and q is not renormalized.`,
+                `Blind score = Δ_EB − β × Downside (β = ${beta}). Older bundles lack expected-centered matchup inputs and use their legacy risk values; this is descriptive pro-game data, not a matchup guarantee.`,
+                `Sample gates per role: scatter n ≥ ${minGames}, shortlist n ≥ ${railMinGames}; All (25–26) uses 15 / 20 games, 2026 Only uses 5 / 8. If fewer than 6 picks meet the shortlist gate, it falls back to the scatter gate. n = games.`,
               ]}
             />
           </div>
@@ -360,8 +361,13 @@ function BlindabilityScatter({
                 <InfoTip
                   metric={`Top Blinds · ${selectedRole}`}
                   lines={[
-                    'Picks are ranked by win-rate edge minus the counter-risk penalty.',
-                    `The shortlist requires at least ${railMinGames} games (${yearSlice === 'all' ? 'All (25–26)' : '2026 Only'}); if fewer than 6 picks qualify, it falls back to the scatter minimum of ${minGames} games.`,
+                    'These are the best historical openers for this lane, balancing wins against how often opponents punish them.',
+                    'They are guides from past games, not promises about the next draft.',
+                  ]}
+                  details={[
+                    'Blind score = Δ_EB − β × Downside; picks sort by score, then games played. Δ_EB = side-adjusted win edge after shrinkage; Downside counts only worse-than-expected results against observed opponents; β = penalty weight.',
+                    `The rail shows up to 6 picks. Sample floor is n ≥ ${railMinGames} in ${yearSlice === 'all' ? 'All (25–26)' : '2026 Only'}; if fewer than 6 qualify, it falls back to n ≥ ${minGames}. That is 20 → 15 games in All and 8 → 5 in 2026 Only. n = champion games in this role.`,
+                    'Unobserved enemy pairings do not add risk, so limited matchup coverage can understate counter risk. Older bundles use a legacy risk calculation.',
                   ]}
                 />
                 <small className="slice3-rail-threshold">n ≥ {useScatterRailFallback ? minGames : railMinGames}{useScatterRailFallback ? ' fallback' : ''}</small>
@@ -572,10 +578,14 @@ export function ResponsePatterns({
             <InfoTip
               metric="Response Patterns"
               lines={[
-                'This Role Only: after champion X is locked in role R, count the enemy pick in exact role R at any later slot. Later picks can cross the BP2 break; the denominator includes games where X was locked before the enemy locked that role.',
-                'All Replies: show picks on the very next opposing pick turn (P1→P2/P3, P2/P3→P4/P5, P4/P5→P6, P7→P8/P9, P8/P9→P10). P6 goes to Ban Phase 2 next and has no immediate pick reply.',
-                'The role switch filters same-role flex entries or All Replies role tags. Delayed P7–P10 same-role replies can reflect lane counters, BP2 bans, and team-composition needs.',
-                'n/N is reply frequency. Lift is reply rate minus P(Y) overall in the same role pool; negative lift is a muted, neutral signal.',
+                'See which champions opponents tend to pick after a champion is chosen.',
+                'Compare their next pick turn with later picks in the same lane.',
+              ]}
+              details={[
+                'This Role Only counts an enemy pick in the exact same role at any later slot; eligible games include cases where the selected champion was locked before that enemy role was filled. All Replies counts the very next opposing pick turn: P1→P2/P3, P2/P3→P4/P5, P4/P5→P6, P7→P8/P9, P8/P9→P10. P6 has no immediate pick reply because Ban Phase 2 comes next.',
+                'n/N = observed reply games / eligible games. Reply rate = n/N; lift = reply rate − P(Y), where P(Y) is the overall pick rate in that role pool; pp = percentage points. Negative lift means less often than baseline, not an avoidance signal.',
+                `Low sample is flagged when either eligible or baseline games are below ${liftSampleFloor} (5 in All (25–26), 3 in 2026 Only). Same-role replies can include flex picks; delayed P7–P10 replies may reflect bans and team composition, not just lane counters.`,
+                'Older bundles may only include All Replies; response history is descriptive and does not establish that one pick caused another.',
               ]}
             />
           </div>

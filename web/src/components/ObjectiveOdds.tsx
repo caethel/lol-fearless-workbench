@@ -130,9 +130,13 @@ export default function ObjectiveOdds({ data, yearSlice, blueTeam, redTeam }: {
           <InfoTip
             metric="Objective Odds"
             lines={[
-              'Each cell is wins divided by objective takes for the team that secured the objective; the year filter and scope toggle change the sample.',
-              'Team gold lead is measured at the exact kill: Ahead is above +1,000g, Even is from −1,000g through +1,000g, and Behind is below −1,000g.',
-              'Void Grubs count each individual grub kill. Atakhan, Blood Roses, and Feats of Strength were removed in Patch 26.1 and are excluded.',
+              'See how often teams win after securing Baron, Dragons, Herald, or Void Grubs.',
+              'Compare results overall and when the team is ahead, even, or behind.',
+            ]}
+            details={[
+              'Win rate = wins after an objective kill ÷ objective kills; n = objective kill events. Void Grubs count each individual grub kill, not each game.',
+              'Gold state is measured at the kill: Ahead is > +1,000g; Even is −1,000g through +1,000g; Behind is < −1,000g. The League / Selected Teams toggle and year filter change the sample.',
+              'These are outcomes among objective takers, not proof the objective caused a win. Baron timing changed to 20:00 in 2026; Atakhan, Blood Roses, and Feats of Strength are excluded after Patch 26.1.',
             ]}
           />
         </div>

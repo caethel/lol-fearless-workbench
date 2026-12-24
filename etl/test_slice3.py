@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from collections import Counter
 
 import pytest
 
@@ -129,7 +130,7 @@ def test_verified_duo_whitelist_matches_champions_with_their_roles():
     patch, verified_duos = load_verified_duos()
     assert patch == "26.24"
     assert len(verified_duos["BOT+SUP"]) == 43
-    assert len(verified_duos["JGL+MID"]) == 15
+    assert len(verified_duos["JGL+MID"]) == 14
 
     bot_sup = [{
         "champion_a": {"champion_name": "Lucian"},
@@ -196,6 +197,77 @@ def test_aggregate_emits_verified_duos_for_both_year_slices_only():
         assert duos[0]["champion_a"]["champion_name"] == "Jarvan IV"
         assert duos[0]["champion_b"]["champion_name"] == "Orianna"
         assert duos[0]["games"] == games
+
+
+def test_pair_stats_are_uncapped_unique_and_include_team_capped_pairs():
+    corpus = []
+    for index in range(12):
+        game = _game(index, "2025", "B", "Blue" if index % 2 == 0 else "Red")
+        team_a = next(team for team in game["teams"] if team["team_id"] == "A")
+        for role in ("BOT", "SUP"):
+            old_key = f"A{role}"
+            new_key = f"A {role} {index:02}"
+            pick = next(pick for pick in team_a["picks"] if pick["role"] == role)
+            pick.update({"key": new_key, "name": f"A {role} {index:02}"})
+            order_pick = next(pick for pick in game["pick_order"]
+                              if pick["team_id"] == "A" and pick["key"] == old_key)
+            order_pick.update({"key": new_key, "name": f"A {role} {index:02}"})
+        corpus.append(game)
+
+    all_slice = aggregate_slice3(corpus)["all"]
+    pair_rows = [row for row in all_slice["pair_stats"] if row["role_pair"] == "BOT+SUP"]
+    pair_keys = [(row["role_pair"], row["champ_a_key"], row["champ_b_key"])
+                 for row in all_slice["pair_stats"]]
+    assert len(pair_keys) == len(set(pair_keys))
+    assert len(pair_rows) == 13
+
+    capped_keys = {
+        (row["champion_a"]["champion_key"], row["champion_b"]["champion_key"])
+        for row in all_slice["teams"]["A"]["duos"]["BOT+SUP"]
+    }
+    hidden_pair = next(
+        row for row in pair_rows
+        if row["champ_a_key"].startswith("A BOT ")
+        and (row["champ_a_key"], row["champ_b_key"]) not in capped_keys
+    )
+    assert hidden_pair["games"] == 1
+    assert hidden_pair["champ_b_key"].startswith("A SUP ")
+
+
+def test_pair_stats_denominators_role_totals_and_synergy_match_duo_math():
+    corpus = _corpus()
+    result = aggregate_slice3(corpus)
+
+    assert result["meta"]["pair_stats_source"] == "slice3_drafts.pkl"
+    assert result["meta"]["pair_stats_role_provenance"] == "from_cache_unverified_roles"
+    for slice_name, year in (("all", None), ("y2026", "2026")):
+        year_slice = result[slice_name]
+        observed = Counter(
+            (pick["role"], pick["key"])
+            for game in corpus if year is None or game["year"] == year
+            for team in game["teams"] for pick in team["picks"]
+        )
+        expected_role_totals = {role: sum(count for (pick_role, _), count in observed.items()
+                                          if pick_role == role) for role in ROLES}
+        assert year_slice["role_totals"] == expected_role_totals
+        assert all(count == (8 if year is None else 4) for count in year_slice["role_totals"].values())
+        for row in year_slice["pair_stats"]:
+            assert row["champ_a_games"] == observed[(row["role_a"], row["champ_a_key"])]
+            assert row["champ_b_games"] == observed[(row["role_b"], row["champ_b_key"])]
+
+    all_slice = result["all"]
+    pair = next(row for row in all_slice["pair_stats"]
+                if row["role_pair"] == "BOT+SUP"
+                and row["champ_a_key"] == "ABOT" and row["champ_b_key"] == "ASUP")
+    expected_synergy = ally_synergy(
+        pair["wins"] - pair["games"] * pair["baseline_rate"], pair["games"],
+        pair["delta_a"], pair["delta_b"], HYPERPARAMETERS["m_syn"],
+    )
+    team_duo = next(row for row in all_slice["teams"]["A"]["duos"]["BOT+SUP"]
+                    if row["champion_a"]["champion_key"] == "ABOT"
+                    and row["champion_b"]["champion_key"] == "ASUP")
+    assert pair["synergy"] == pytest.approx(expected_synergy)
+    assert pair["synergy"] == pytest.approx(team_duo["synergy"])
 
 
 def test_bp1_and_bp2_counts_are_bounded_and_made_matches_opponent_faced():

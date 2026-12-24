@@ -69,6 +69,8 @@ ROLE_WEIGHT_JUNGLE = 2.4
 ROLE_WEIGHT_VISION = 1.8
 ROLE_WEIGHT_CS = 1.0
 ROLE_WEIGHT_LANE = 1.8
+ROLE_WEIGHT_HARD_LANE_OVERRIDE = 5.0
+EXTREME_NON_TOP_CHAMPIONS = {"miss fortune", "ashe", "jinx"}
 MAP_DIAGONAL_SCALE = 15_000.0
 CAMP_EVENT_FRAGMENTS = (
     "riftscuttler", "voidgrub", "brambleback", "sentinel", "gromp", "krug", "raptor", "wolf",
@@ -110,6 +112,7 @@ class InferredPlayer:
     vision_z: float = 0.0
     cs_z: float = 0.0
     position_weight: float = ROLE_WEIGHT_LANE
+    role_confidence: str | None = None
 
 
 @dataclass
@@ -207,9 +210,20 @@ def _player_role_scores(player: InferredPlayer) -> list[float]:
         elif role == "BOT":
             score -= ROLE_WEIGHT_VISION * player.vision_z
             score += ROLE_WEIGHT_CS * player.cs_z
+        if role == "TOP" and _overrides_extreme_lane_prior(player, role):
+            score -= ROLE_WEIGHT_HARD_LANE_OVERRIDE
         score += player.position_weight * player.lane_scores.get(role, 0.0)
         scores.append(score)
     return scores
+
+
+def _overrides_extreme_lane_prior(player: InferredPlayer, role: str) -> bool:
+    return role == "TOP" and player.champion_name.casefold() in EXTREME_NON_TOP_CHAMPIONS \
+        and "TOP" not in player.prior
+
+
+def _role_confidence_flag(player: InferredPlayer, role: str) -> str | None:
+    return "warning: hard lane prior overridden" if _overrides_extreme_lane_prior(player, role) else None
 
 
 def _position_lane_scores(players: list[InferredPlayer], orientation: float | None = None) -> None:
@@ -905,6 +919,7 @@ def _infer_team_games(
             )
             for player, role in zip(players, roles):
                 player.role = role
+                player.role_confidence = _role_confidence_flag(player, role)
             results.append(TeamGameInference(
                 game=game,
                 date=game_dates[game.key],
@@ -1028,6 +1043,7 @@ def _spotcheck_report(inferences: list[TeamGameInference],
     all_margins = [item.delta_conf for item in inferences]
     allocations = [player for item in inferences for player in item.players]
     disagreements = sum(player.role not in player.prior for player in allocations)
+    confidence_warnings = sum(player.role_confidence is not None for player in allocations)
     lines = [
         "# Slice 2 role inference spot-check",
         "",
@@ -1037,11 +1053,12 @@ def _spotcheck_report(inferences: list[TeamGameInference],
         f"- Player-game assignments: {len(allocations):,}",
         f"- Role assignments outside champion_roles.json tags: {disagreements:,}/{len(allocations):,} "
         f"({100 * disagreements / len(allocations):.2f}%)",
+        f"- role_confidence warnings (extreme hard lane prior overridden): {confidence_warnings:,}",
         f"- Δ_conf quantiles: {_quantiles(all_margins)}",
         f"- Champions with empty role tags: {sorted(name for name, tags in _display_role_tags().items() if not tags)}",
         "",
         "Features shown are the exact inputs used for jungle, vision and early-position scoring. "
-        "Champion tags are soft bonuses, not hard constraints.",
+        "Champion tags are soft bonuses; extreme Miss Fortune, Ashe or Jinx TOP overrides receive a penalty and a role_confidence warning, but remain possible.",
     ]
     for title, entries in groups:
         lines.extend(("", f"## {title}", ""))
@@ -1051,8 +1068,8 @@ def _spotcheck_report(inferences: list[TeamGameInference],
                 f"### {date} · game {entry.game.game_id} · {entry.side} · {entry.team_name} · "
                 f"Δ_conf {entry.delta_conf:.4f}",
                 "",
-                "| Champion | champion_roles prior | jungle signal | vision/min | CS/min | early positions | assigned | Δ_conf |",
-                "|---|---|---:|---:|---:|---:|---|---:|",
+                "| Champion | champion_roles prior | jungle signal | vision/min | CS/min | early positions | assigned | Δ_conf | role_confidence |",
+                "|---|---|---:|---:|---:|---:|---|---:|---|",
             ))
             for player in entry.players:
                 prior = ", ".join(player.prior) if player.prior else "—"
@@ -1060,7 +1077,8 @@ def _spotcheck_report(inferences: list[TeamGameInference],
                 cs = "—" if player.cs_per_minute is None else f"{player.cs_per_minute:.2f}"
                 lines.append(
                     f"| {player.champion_name} | {prior} | {player.jungle_kills} | {vision} | {cs} | "
-                    f"{player.position_samples} | {player.role} | {entry.delta_conf:.4f} |"
+                    f"{player.position_samples} | {player.role} | {entry.delta_conf:.4f} | "
+                    f"{player.role_confidence or '—'} |"
                 )
             lines.append("")
     return "\n".join(lines).rstrip() + "\n"

@@ -1,4 +1,5 @@
-import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
+import { createContext, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type PointerEvent, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import ChampionPortrait from './ChampionPortrait'
 import type {
   Champion,
@@ -13,12 +14,15 @@ import type {
 } from '../lib/sliceData'
 import {
   getBalanceCoefficient,
+  getPaceCandidateScore,
   normalizeChampionName,
+  PACE_MIN_GAMES,
   type TeamProfiles,
 } from '../lib/teamProfiles'
 import { MIN_FLEX_SHARE, rankBlindCandidates, wilsonLB } from '../lib/blindRanking'
 import { verifiedDuoPairs, verifiedDuoPatch } from '../lib/verifiedDuos'
 import InfoTip from './InfoTip'
+import DraftContextStrip from './DraftContextStrip'
 
 export type LiveDraftAction = {
   championKey: string
@@ -60,7 +64,7 @@ type DraftSuggestion = {
 }
 
 type DuoCue = {
-  label: 'Duo' | 'Steal' | 'Duo open'
+  label: 'Observed' | 'Known pair' | 'Steal' | 'Duo open'
   title: string
 }
 
@@ -85,6 +89,7 @@ type LiveContextStripProps = {
   yearSlice: YearSlice
   currentDraft: LiveDraftAction[]
   nextSlot?: LiveDraftSlot
+  pickSide?: Side
   turnIndex: number
   gameNumber: number
   lockedChampionKeys: Set<string>
@@ -100,10 +105,33 @@ const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
 const META_WILSON_WEIGHT = 0.7
 const META_VOLUME_WEIGHT = 0.3
 const bp1BanInfoLines = [
+  'Leave 1 top pick open when picking first, or 2–3+ when picking second.',
+  'Match bans trade value. Blinds are safe openers, Comfort are team staples, and Pace shows early or late picks.',
+]
+const bp1BanInfoDetails = [
   'First pick (odd — leave 1): aim to leave one top-priority threat open so you can lock it on P1 uncontested.',
   'Second pick (even — leave 2 or 3+): leave at least two high-priority threats open; after their P1, secure 1–2 equal/answer picks back-to-back on P2–P3.',
   'Match bans: banning one half of a 50/50 lane handshake can invite the enemy to ban the other, shrinking effective bans for both sides and deleting that lane style.',
-  'Data note: Match ban tags reflect symmetric pro response pairs in this slice—not a manual tier list.',
+  'Match bans use symmetric this_role_only pro response pairs, not observed co-ban pairs. Duo chips show verified pairs only.',
+  'Each direction needs at least 8 games in All or 4 in 2026 Only.',
+]
+const viableBlindsInfoLines = [
+  'A shortlist of available champions in open roles, not a guarantee of blind-pick safety.',
+  'Win rates and game counts cover all league games in the role, not games actually blind picked or team-specific win rates.',
+]
+const viableBlindsInfoDetails = [
+  'Ranking combines a 95% Wilson lower bound, role-game volume and open-role flex; team-pool membership and recent play affect priority.',
+  'Candidates need 20 role games in All or 8 in 2026 Only. Banned, picked and Fearless-locked champions are excluded.',
+  'Score = 0.6 × Wilson lower bound + 0.3 × normalized role-game volume + 0.1 × flex bonus.',
+]
+const paceInfoLines = [
+  'Early and Late suggestions compare modeled early-lead and late-conversion coefficients for the selected role.',
+  'These additive tendencies are not matchup predictions.',
+]
+const paceInfoDetails = [
+  `Candidates need ${PACE_MIN_GAMES.all} role games in All or ${PACE_MIN_GAMES.y2026} in 2026 Only, and the role must be at least 10% of that champion’s role games.`,
+  'Eligible champions rank by Wilson lower-bound win rate, then role-game count; Early/Late coefficient size only determines the category.',
+  'The role is inferred from draft habits unless changed manually.',
 ]
 
 function suggestionKey(championKey: string, role?: Role) {
@@ -294,6 +322,156 @@ function getReplies(
       : (right.lift ?? 0) - (left.lift ?? 0) || right.n - left.n)
 }
 
+type DraftTooltip = {
+  anchor: HTMLElement
+  text: string
+  triggerId: string
+}
+
+type DraftTooltipContextValue = {
+  active: DraftTooltip | null
+  tooltipId: string
+  show: (anchor: HTMLElement, text: string, triggerId: string) => void
+  dismiss: (triggerId: string) => void
+  hideSoon: () => void
+  cancelHide: () => void
+}
+
+const DraftTooltipContext = createContext<DraftTooltipContextValue | null>(null)
+
+function DraftTooltipProvider({ children }: { children: ReactNode }) {
+  const [active, setActive] = useState<DraftTooltip | null>(null)
+  const [position, setPosition] = useState<{ anchor: HTMLElement; text: string; left: number; top: number; placement: 'above' | 'below' } | null>(null)
+  const tooltipId = useId()
+  const popupRef = useRef<HTMLSpanElement>(null)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const cancelHide = useCallback(() => {
+    if (closeTimer.current) clearTimeout(closeTimer.current)
+    closeTimer.current = null
+  }, [])
+  const hideSoon = useCallback(() => {
+    cancelHide()
+    closeTimer.current = setTimeout(() => setActive(null), 160)
+  }, [cancelHide])
+  const show = useCallback((anchor: HTMLElement, text: string, triggerId: string) => {
+    cancelHide()
+    setActive({ anchor, text, triggerId })
+  }, [cancelHide])
+  const dismiss = useCallback((triggerId: string) => {
+    setActive((current) => current?.triggerId === triggerId ? null : current)
+  }, [])
+
+  useEffect(() => () => cancelHide(), [cancelHide])
+  useLayoutEffect(() => {
+    if (!active) return
+    const anchor = active.anchor
+    const popup = popupRef.current
+    if (!anchor.isConnected || !popup) return
+
+    const updatePosition = () => {
+      if (!anchor.isConnected) return
+      const anchorBounds = anchor.getBoundingClientRect()
+      const popupBounds = popup.getBoundingClientRect()
+      const margin = 8
+      const gap = 6
+      const maxLeft = Math.max(margin, window.innerWidth - popupBounds.width - margin)
+      const preferredLeft = anchorBounds.right + popupBounds.width > window.innerWidth - margin
+        ? anchorBounds.right - popupBounds.width
+        : anchorBounds.left
+      const left = Math.min(Math.max(preferredLeft, margin), maxLeft)
+      const fitsBelow = anchorBounds.bottom + gap + popupBounds.height <= window.innerHeight - margin
+      const fitsAbove = anchorBounds.top - gap - popupBounds.height >= margin
+      const placement = !fitsBelow && fitsAbove ? 'above' : 'below'
+      const preferredTop = placement === 'above'
+        ? anchorBounds.top - gap - popupBounds.height
+        : anchorBounds.bottom + gap
+      const maxTop = Math.max(margin, window.innerHeight - popupBounds.height - margin)
+      const top = Math.min(Math.max(preferredTop, margin), maxTop)
+      setPosition({ anchor, text: active.text, left, top, placement })
+    }
+
+    updatePosition()
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+    }
+  }, [active])
+
+  const positioned = Boolean(active && position?.anchor === active.anchor && position.text === active.text)
+  const contextValue = useMemo(() => ({ active, tooltipId, show, dismiss, hideSoon, cancelHide }), [active, tooltipId, show, dismiss, hideSoon, cancelHide])
+
+  return <DraftTooltipContext.Provider value={contextValue}>
+    {children}
+    {active && createPortal(
+      <span ref={popupRef} id={tooltipId} role="tooltip" className="safe-opener-tooltip"
+        data-placement={position?.placement}
+        style={{ position: 'fixed', left: position?.left ?? 0, top: position?.top ?? 0, visibility: positioned ? 'visible' : 'hidden' }}
+        onPointerEnter={cancelHide} onPointerLeave={hideSoon}>
+        {active.text}
+      </span>,
+      document.body,
+    )}
+  </DraftTooltipContext.Provider>
+}
+
+function useDraftTooltipAnchor<T extends HTMLElement>(text: string) {
+  const tooltip = useContext(DraftTooltipContext)
+  const triggerId = useId()
+  const ref = useRef<T>(null)
+  const dismiss = tooltip?.dismiss
+  useEffect(() => () => dismiss?.(triggerId), [dismiss, triggerId])
+  const onPointerEnter = (event: PointerEvent<T>) => {
+    const relatedTarget = event.relatedTarget
+    if (relatedTarget instanceof Node && event.currentTarget.contains(relatedTarget)) return
+    event.stopPropagation()
+    if (ref.current) tooltip?.show(ref.current, text, triggerId)
+  }
+  const onPointerLeave = (event: PointerEvent<T>) => {
+    const relatedTarget = event.relatedTarget
+    if (relatedTarget instanceof Node && event.currentTarget.contains(relatedTarget)) return
+    const parentAnchor = event.currentTarget.parentElement?.closest<HTMLElement>('[data-tooltip]')
+    if (relatedTarget instanceof Node && parentAnchor?.contains(relatedTarget)) {
+      const parentText = parentAnchor.dataset.tooltip
+      if (parentText) tooltip?.show(parentAnchor, parentText, parentAnchor.dataset.tooltipId ?? '')
+      return
+    }
+    tooltip?.hideSoon()
+  }
+  const onFocus = (event: FocusEvent<T>) => {
+    if (event.target !== event.currentTarget) return
+    if (ref.current) tooltip?.show(ref.current, text, triggerId)
+  }
+  const onBlur = (event: FocusEvent<T>) => {
+    if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return
+    tooltip?.hideSoon()
+  }
+
+  return {
+    ref,
+    'data-tooltip': text,
+    'data-tooltip-id': triggerId,
+    'aria-describedby': tooltip?.active?.triggerId === triggerId ? tooltip.tooltipId : undefined,
+    onPointerEnter,
+    onPointerLeave,
+    onFocus,
+    onBlur,
+  }
+}
+
+function DraftTooltipTrigger({ tooltip, label, className = '', tabIndex, children }: {
+  tooltip: string
+  label: string
+  className?: string
+  tabIndex?: number
+  children: ReactNode
+}) {
+  const triggerProps = useDraftTooltipAnchor<HTMLSpanElement>(tooltip)
+  return <span {...triggerProps} className={`safe-opener-tooltip-trigger ${className}`} aria-label={label} tabIndex={tabIndex}>{children}</span>
+}
+
 function DraftSuggestionColumn({
   title,
   headerAction,
@@ -301,6 +479,7 @@ function DraftSuggestionColumn({
   duoCues,
   emptyMessage,
   note,
+  coachingCaption,
   action,
   onChampionAction,
   onChampionHover,
@@ -311,25 +490,29 @@ function DraftSuggestionColumn({
   duoCues?: ReadonlyMap<string, DuoCue>
   emptyMessage: string
   note?: string
+  coachingCaption?: string
   action: 'pick' | 'ban'
   onChampionAction: (championKey: string, role?: Role) => void
   onChampionHover: (champion: { key: string; name: string } | null) => void
 }) {
   return (
-    <section className="draft-suggestion-column" aria-label={title}>
-      <header>
-        <h3>{title}</h3>
-        {headerAction}
-      </header>
-      {items.length ? (
-        <ol>
-          {items.map((item, index) => <DraftSuggestionRow key={`${item.champion_key}:${item.role ?? ''}:${index}`}
-            item={item} action={action} duoCue={action === 'pick' ? duoCues?.get(suggestionKey(item.champion_key, item.role)) : undefined}
-            onChampionAction={onChampionAction} onChampionHover={onChampionHover} />)}
-        </ol>
-      ) : <p className="draft-suggestion-empty">{emptyMessage}</p>}
-      {items.length > 0 && note && <p className="draft-suggestion-note">{note}</p>}
-    </section>
+    <DraftTooltipProvider>
+      <section className="draft-suggestion-column" aria-label={title}>
+        <header>
+          <h3>{title}</h3>
+          {headerAction}
+        </header>
+        {coachingCaption && <p className="ui-explanation coaching-caption draft-suggestion-coach-caption">{coachingCaption}</p>}
+        {items.length ? (
+          <ol>
+            {items.map((item, index) => <DraftSuggestionRow key={`${item.champion_key}:${item.role ?? ''}:${index}`}
+              item={item} action={action} duoCue={action === 'pick' ? duoCues?.get(suggestionKey(item.champion_key, item.role)) : undefined}
+              onChampionAction={onChampionAction} onChampionHover={onChampionHover} />)}
+          </ol>
+        ) : <p className="draft-suggestion-empty">{emptyMessage}</p>}
+        {items.length > 0 && note && <p className="draft-suggestion-note">{note}</p>}
+      </section>
+    </DraftTooltipProvider>
   )
 }
 
@@ -346,18 +529,22 @@ const DraftSuggestionRow = memo(function DraftSuggestionRow({
   onChampionAction: (championKey: string, role?: Role) => void
   onChampionHover: (champion: { key: string; name: string } | null) => void
 }) {
+  const tooltipText = item.tooltip ?? `${item.basis}${item.metric ? ` · ${item.metric}` : ''}`
+  const tooltipTrigger = useDraftTooltipAnchor<HTMLButtonElement>(tooltipText)
   return (
     <li>
       <button
+        {...tooltipTrigger}
         type="button"
         className="draft-suggestion-card"
         onClick={() => onChampionAction(item.champion_key, action === 'pick' ? item.role : undefined)}
         onMouseEnter={() => onChampionHover({ key: item.champion_key, name: item.champion_name })}
         onMouseLeave={() => onChampionHover(null)}
-        onFocus={() => onChampionHover({ key: item.champion_key, name: item.champion_name })}
-        onBlur={() => onChampionHover(null)}
-        aria-label={`${action === 'pick' ? 'Pick' : 'Ban'} ${item.champion_name}${item.role ? ` · ${item.role}` : ''} · ${item.badges?.join(' · ') ?? item.basis}${item.metric ? ` · ${item.metric}` : ''}`}
-        title={item.tooltip ?? `${item.basis}${item.metric ? ` · ${item.metric}` : ''}`}
+        onPointerEnter={tooltipTrigger.onPointerEnter}
+        onPointerLeave={tooltipTrigger.onPointerLeave}
+        onFocus={(event) => { tooltipTrigger.onFocus(event); onChampionHover({ key: item.champion_key, name: item.champion_name }) }}
+        onBlur={(event) => { tooltipTrigger.onBlur(event); onChampionHover(null) }}
+        aria-label={`${action === 'pick' ? 'Pick' : 'Ban'} ${item.champion_name}${item.role ? ` · ${item.role}` : ''} · ${item.badges?.join(' · ') ?? item.basis}${item.metric ? ` · ${item.metric}` : ''}${duoCue ? ` · ${duoCue.label}: ${duoCue.title}` : ''}`}
       >
         <ChampionPortrait name={item.champion_name} championKey={item.champion_key} className="live-context-portrait" />
         <span className="draft-suggestion-card-copy">
@@ -369,7 +556,7 @@ const DraftSuggestionRow = memo(function DraftSuggestionRow({
           <span className="draft-suggestion-card-meta">
             <small>{item.detail ?? (item.badges?.length ? item.metric : item.basis)}</small>
             {item.badges?.map((badge) => <span className={`draft-suggestion-badge is-${badge.toLowerCase()}`} key={badge}>{badge}</span>)}
-            {duoCue && <span className="draft-duo-cue" title={duoCue.title}>{duoCue.label}</span>}
+            {duoCue && <DraftTooltipTrigger tooltip={duoCue.title} label={`${duoCue.label}: ${duoCue.title}`} className="draft-duo-cue">{duoCue.label}</DraftTooltipTrigger>}
           </span>
         </span>
       </button>
@@ -398,12 +585,15 @@ function PaceSuggestionColumn({
   return (
     <DraftSuggestionColumn
       title="Pace"
-      headerAction={<label className="draft-pace-role">{role && role !== initialRole ? 'Manual:' : 'Inferred:'}
-        <select aria-label="Pace role" value={role ?? ''} disabled={!openRoles.size}
-          onChange={(event) => setSelectedRole(event.target.value as Role)}>
-          {Array.from(openRoles).map((openRole) => <option value={openRole} key={openRole}>{openRole}</option>)}
-        </select>
-      </label>}
+      headerAction={<div className="draft-header-cues">
+        <InfoTip metric="Pace suggestions" lines={paceInfoLines} details={paceInfoDetails} />
+        <label className="draft-pace-role">{role && role !== initialRole ? 'Manual:' : 'Inferred:'}
+          <select aria-label="Pace role" value={role ?? ''} disabled={!openRoles.size}
+            onChange={(event) => setSelectedRole(event.target.value as Role)}>
+            {Array.from(openRoles).map((openRole) => <option value={openRole} key={openRole}>{openRole}</option>)}
+          </select>
+        </label>
+      </div>}
       items={suggestions?.items ?? []}
       duoCues={duoCues}
       emptyMessage={suggestions?.note ? `${suggestions.note} · ${role ?? 'role'}.` : role ? `No modeled Early or Late champion for ${role} in this slice.` : 'No open roles.'}
@@ -417,6 +607,7 @@ function PaceSuggestionColumn({
 
 function ComfortSuggestionColumn({
   title,
+  coachingCaption,
   initialRole,
   openRoles,
   suggestionsByRole,
@@ -425,6 +616,7 @@ function ComfortSuggestionColumn({
   onChampionHover,
 }: {
   title: string
+  coachingCaption?: string
   initialRole?: Role
   openRoles: Set<Role>
   suggestionsByRole: Map<Role, DraftSuggestion[]>
@@ -438,6 +630,7 @@ function ComfortSuggestionColumn({
   return (
     <DraftSuggestionColumn
       title={title}
+      coachingCaption={coachingCaption}
       headerAction={<label className="draft-pace-role">{role && role !== initialRole ? 'Manual:' : 'Inferred:'}
         <select aria-label={`${title} role`} value={role ?? ''} disabled={!openRoles.size}
           onChange={(event) => setSelectedRole(event.target.value as Role)}>
@@ -485,6 +678,7 @@ function BlindComfortColumn({
     <DraftSuggestionColumn
       title={title}
       headerAction={<div className="live-blind-comfort-actions">
+        {mode === 'blinds' && <InfoTip metric="Viable Blinds" lines={viableBlindsInfoLines} details={viableBlindsInfoDetails} />}
         <div className="live-blind-comfort-toggle" role="group" aria-label="Blinds or comfort">
           {(['blinds', 'comfort'] as const).map((nextMode) => (
             <button type="button" key={nextMode} className={mode === nextMode ? 'is-selected' : ''}
@@ -566,7 +760,7 @@ function roleComfortRows(
   }))
 }
 
-export default function LiveContextStrip({
+function LegacyLiveContextStrip({
   champions,
   blueTeam,
   redTeam,
@@ -648,7 +842,7 @@ export default function LiveContextStrip({
   }), [championByNormalizedName])
   const duoCueByCandidate = useMemo(() => {
     const cues = new Map<string, DuoCue>()
-    const rank = { 'Duo open': 1, Steal: 2, Duo: 3 }
+    const rank = { 'Duo open': 1, Steal: 2, 'Known pair': 3, Observed: 4 }
     const setCue = (key: string, role: Role, cue: DuoCue) => {
       const candidateKey = suggestionKey(key, role)
       if ((rank[cue.label] ?? 0) > (rank[cues.get(candidateKey)?.label ?? 'Duo open'] ?? 0)
@@ -661,12 +855,13 @@ export default function LiveContextStrip({
           && assignedRoleForAction(pick) === partner.role)
         if (completes) {
           const stats = activeDuoStatsBySignature.get(pair.signature)
-          const sample = stats?.games
-            ? ` · ${pct(stats.wins / stats.games)} (${stats.games}g)`
-            : ` · verified patch ${verifiedDuoPatch}`
+          const observed = (stats?.games ?? 0) > 0
+          const evidence = observed
+            ? `Observed team co-play · ${stats?.games} games · ${pct((stats?.wins ?? 0) / (stats?.games ?? 1))}`
+            : stats ? 'Known pair · 0 team games' : `Known pair · no recorded team sample · verified patch ${verifiedDuoPatch}`
           setCue(candidate.key, candidate.role, {
-            label: 'Duo',
-            title: `Completes verified duo with ${partner.name}${sample}`,
+            label: observed ? 'Observed' : 'Known pair',
+            title: `Completes known pair with ${partner.name} · ${evidence}`,
           })
           continue
         }
@@ -708,7 +903,7 @@ export default function LiveContextStrip({
     badges: [row.tierBadge, ...(row.flexRoles.length ? ['Flex'] : [])],
     detail: `${pct(row.rawWr)} · ${row.games}g`,
     flexRoles: row.flexRoles,
-    tooltip: `${row.tierBadge} pool · ${row.champ} ${row.role} · WR ${pct(row.rawWr)} (${row.wins}/${row.games}) · Wilson 95% lower bound ${row.wilsonLbPct.toFixed(1)}% · blind score ${row.blindScore.toFixed(3)}${row.flexRoles.length ? ` · flex roles ${row.flexRoles.join(', ')}` : ''} · ${blindRanking.sampleBasis} Fields: ${row.sampleFieldsUsed.join('; ')}.`,
+    tooltip: `${row.tierBadge} · WR ${pct(row.rawWr)} (${row.wins}/${row.games}) · Wilson LB ${row.wilsonLbPct.toFixed(1)}%`,
   })), [blindRanking])
   const noOpenBlindsMessage = `No available picks in open roles meet n ≥ ${yearSlice === 'all' ? 20 : 8}.`
 
@@ -816,13 +1011,16 @@ export default function LiveContextStrip({
       const candidates = champions.flatMap((champion) => {
         if (unavailable(champion.key)) return []
         const split = champion.roleSplits?.[yearSlice]?.[paceRole]
+        const roleSplits = champion.roleSplits?.[yearSlice]
+        const totalRoleGames = roleSplits ? roles.reduce((total, role) => total + roleSplits[role].games, 0) : 0
         const coefficient = getBalanceCoefficient(teamProfiles, yearSlice, champion.name, paceRole)
-        if (!split?.games || !coefficient) return []
+        const score = split && getPaceCandidateScore(split, totalRoleGames, yearSlice)
+        if (score === undefined || !split || !coefficient) return []
         const isQualified = phase === 'Early'
           ? (coefficient.early_pp ?? 0) > (coefficient.late_pp ?? 0)
           : (coefficient.late_pp ?? 0) > (coefficient.early_pp ?? 0)
-        return isQualified ? [{ champion, split, coefficient }] : []
-      }).sort((left, right) => right.split.wins / right.split.games - left.split.wins / left.split.games
+        return isQualified ? [{ champion, split, coefficient, score, roleShare: split.games / totalRoleGames }] : []
+      }).sort((left, right) => right.score - left.score
         || right.split.games - left.split.games || left.champion.name.localeCompare(right.champion.name))
       const best = candidates[0]
       if (!best) return []
@@ -832,6 +1030,7 @@ export default function LiveContextStrip({
         role: paceRole,
         basis: `${phase} · E ${signedPp(best.coefficient.early_pp)} / L ${signedPp(best.coefficient.late_pp)}`,
         metric: `${pct(best.split.wins / best.split.games)} · ${best.split.wins}–${best.split.games - best.split.wins}`,
+        tooltip: `Wilson LB ${(best.score * 100).toFixed(1)}% · ${best.split.games} role games · ${(best.roleShare * 100).toFixed(1)}% role share; requires n ≥ ${PACE_MIN_GAMES[yearSlice]} and ≥10% role share.`,
       }]
     })
     const missingPhases = (['Early', 'Late'] as const).filter((phase) =>
@@ -882,6 +1081,15 @@ export default function LiveContextStrip({
       metric: `${stats.games}g · ${pct(stats.wins / stats.games)}`,
     })), [champions, enemyOpenRoles, unavailable, viableBanRolesByChampion, yearSlice])
   const banPhase = turnIndex < 6 ? 'BP1' : 'BP2'
+  const draftPhaseCaption = !draftComplete && nextSlot
+    ? nextSlot.action === 'pick'
+      ? 'Picks: safe openers, comfort staples, and early/late pace.'
+      : nextSlot.action === 'ban'
+        ? banPhase === 'BP1'
+          ? 'BP1: leave 1 OP if picking first, or 2–3+ if picking second; compare match bans for trade value.'
+          : 'BP2: protect your picks and target open enemy roles.'
+        : undefined
+    : undefined
   const hasNoEnemySliceData = (enemyTeamStats?.games ?? 0) <= 0
   const useLeagueBp1Fallback = banPhase === 'BP1' && hasNoEnemySliceData
   const lateRoleCue = useMemo(() => {
@@ -1054,6 +1262,7 @@ export default function LiveContextStrip({
           {isOpeningPick ? <ComfortSuggestionColumn
             key={`col-comfort:${draftTurnKey}`}
             title={activeTeam?.id === myTeamId ? 'Our Comfort Picks' : `${activeTeam?.name ?? 'Picking Team'} Comfort`}
+            coachingCaption={draftPhaseCaption}
             initialRole={inferredPaceRole}
             openRoles={activeOpenRoles}
             suggestionsByRole={ownComfortByRole}
@@ -1063,12 +1272,14 @@ export default function LiveContextStrip({
           /> : <DraftSuggestionColumn
             key={`col-responses:${draftTurnKey}`}
             title="Common Responses"
+            coachingCaption={draftPhaseCaption}
             headerAction={<div className="draft-header-cues">
               <ResponseModeToggle mode={responseMode} onChange={onResponseModeChange} />
-              {lateRoleCue && enemyTeam && <span className="draft-late-role-cue"
-                title={`${enemyTeam.name} normally picks ${lateRoleCue.role} early (${Math.round(lateRoleCue.earlyShare * 100)}% in P1–P3, ${lateRoleCue.games}g) — expect late pocket/counter risk`}>
+              {lateRoleCue && enemyTeam && <DraftTooltipTrigger className="draft-late-role-cue" tabIndex={0}
+                tooltip={`${enemyTeam.name} normally picks ${lateRoleCue.role} early (${Math.round(lateRoleCue.earlyShare * 100)}% in P1–P3, ${lateRoleCue.games}g) — expect late pocket/counter risk`}
+                label={`Holding ${lateRoleCue.role}: ${enemyTeam.name} normally picks ${lateRoleCue.role} early (${Math.round(lateRoleCue.earlyShare * 100)}% in P1–P3, ${lateRoleCue.games}g) — expect late pocket/counter risk`}>
                 Holding {lateRoleCue.role}
-              </span>}
+              </DraftTooltipTrigger>}
             </div>}
             items={displayedResponseSuggestions}
             duoCues={duoCueByCandidate}
@@ -1081,6 +1292,7 @@ export default function LiveContextStrip({
           {isOpeningPick ? <DraftSuggestionColumn
             key={`col-blinds:${draftTurnKey}`}
             title="Viable Blinds"
+            headerAction={<InfoTip metric="Viable Blinds" lines={viableBlindsInfoLines} details={viableBlindsInfoDetails} />}
             items={viableBlindSuggestions}
             duoCues={duoCueByCandidate}
             emptyMessage={noOpenBlindsMessage}
@@ -1114,6 +1326,7 @@ export default function LiveContextStrip({
           <DraftSuggestionColumn
             key={`col-bp-protect:${draftTurnKey}`}
             title="Own Pick Protection"
+            coachingCaption={draftPhaseCaption}
             items={banPhase === 'BP1' ? bp1OwnProtectionSuggestions : denyResponseSuggestions}
             emptyMessage={ownPicks.length ? 'No qualifying replies target the enemy’s open roles.' : 'No own picks yet — populates once picks start'}
             action="ban"
@@ -1124,11 +1337,12 @@ export default function LiveContextStrip({
             key={`col-bp-common:${draftTurnKey}`}
             title={`Common Bans vs. ${enemyTeam?.name ?? 'Enemy'}`}
             headerAction={<div className="draft-header-cues">
-              {lateRoleCue && enemyTeam && <span className="draft-late-role-cue"
-                title={`${enemyTeam.name} normally picks ${lateRoleCue.role} early (${Math.round(lateRoleCue.earlyShare * 100)}% in P1–P3, ${lateRoleCue.games}g) — expect late pocket/counter risk`}>
+              {lateRoleCue && enemyTeam && <DraftTooltipTrigger className="draft-late-role-cue" tabIndex={0}
+                tooltip={`${enemyTeam.name} normally picks ${lateRoleCue.role} early (${Math.round(lateRoleCue.earlyShare * 100)}% in P1–P3, ${lateRoleCue.games}g) — expect late pocket/counter risk`}
+                label={`Holding ${lateRoleCue.role}: ${enemyTeam.name} normally picks ${lateRoleCue.role} early (${Math.round(lateRoleCue.earlyShare * 100)}% in P1–P3, ${lateRoleCue.games}g) — expect late pocket/counter risk`}>
                 Holding {lateRoleCue.role}
-              </span>}
-              {banPhase === 'BP1' && <InfoTip metric="BP1 Ban Math" lines={bp1BanInfoLines} />}
+              </DraftTooltipTrigger>}
+              {banPhase === 'BP1' && <InfoTip metric="BP1 Ban Math" lines={bp1BanInfoLines} details={bp1BanInfoDetails} />}
             </div>}
             items={banPhase === 'BP1' ? bp1CommonBanSuggestions : facedBanSuggestions}
             emptyMessage={`No ${banPhase} faced-ban entries match the enemy’s open roles.`}
@@ -1160,4 +1374,29 @@ export default function LiveContextStrip({
       )}
     </section>
   )
+}
+
+export default function LiveContextStrip(props: LiveContextStripProps) {
+  const isComplete = props.currentDraft.filter((action) => action.action === 'pick').length === 10
+    && props.currentDraft.filter((action) => action.action === 'ban').length === 10
+  if (isComplete) return <LegacyLiveContextStrip {...props} />
+  const phaseLabel = props.nextSlot?.phase === 'BAN PHASE 1' ? 'BP1'
+    : props.nextSlot?.phase === 'BAN PHASE 2' ? 'BP2' : 'PICK'
+  const currentTurn = props.nextSlot
+    ? `${props.nextSlot.side} ${props.nextSlot.action === 'ban' ? `Ban ${props.nextSlot.actionNumber}` : `Pick ${props.nextSlot.actionNumber}`} · ${phaseLabel}`
+    : 'current turn'
+  return <DraftContextStrip
+    champions={props.champions}
+    blueTeam={props.blueTeam}
+    redTeam={props.redTeam}
+    slice3={props.slice3}
+    yearSlice={props.yearSlice}
+    currentDraft={props.currentDraft}
+    nextSlot={props.nextSlot}
+    currentTurn={currentTurn}
+    pickSide={props.pickSide ?? props.nextSlot?.side}
+    lockedChampionKeys={props.lockedChampionKeys}
+    onChampionAction={props.onChampionAction}
+    onChampionHover={props.onChampionHover}
+  />
 }

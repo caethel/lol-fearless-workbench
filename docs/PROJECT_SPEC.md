@@ -1,10 +1,10 @@
 # **LoL Fearless Draft Workbench — Project Spec & Findings**
 
-* **Status:** Living Master Spec (Updated December 21, 2026; pre-InfoTip Overhaul)
+* **Status:** Living Master Spec (Updated December 22, 2026; InfoTip overhaul and Dec 22 audit fixes complete; live Cloudflare deployment)
 * **Competition:** Cloud9 × JetBrains Hackathon 2026 — Category 2 (LoL): Macro Scouting & Draft Management System  
 * **Submission Deadline:** January 12, 2027 at 11:00am PST  
 * **Repository / Local Path:** `~/hackathon/lol-fearless-workbench` (External read-only data folder: `../stl-hackathon-2026-grid-starter`)  
-* **Stack:** Python 3.10+ ETL (zstandard streaming, pytest) · React / Vite / TypeScript frontend (`web/`) · Target deploy: Cloudflare Workers Static Assets
+* **Stack:** Python 3.10+ ETL (zstandard streaming, pytest) · React / Vite / TypeScript frontend (`web/`) · Deployed: Cloudflare Workers Static Assets
 * **Audience:** Project owner, future LLM/agent sessions (e.g., JetBrains Air), and technical reviewers. Zero raw GRID match data is included in this document.
 
 # **1\. Purpose, Philosophy & Scope Snapshot**
@@ -40,15 +40,15 @@ Once core draft management and scouting workflows (through Slice 4\) achieve ope
 * **Proprietary Terms (Line 12 & 19):** The repository and all contained materials ("Data") are proprietary and not open source. "Data" encompasses raw match files, ability supplements, metadata indexes, documentation, and any derived dataset that retains or allows reconstruction of source content.  
 * **Redistribution Prohibitions (Line 34a & 35b):** Publishing, uploading, mirroring, re-hosting, or committing Data or derivatives to public/shared repositories or websites is strictly prohibited. Commercial usage, monetization, betting applications, paid consulting, and advertising are banned.  
 * **Demonstration Rights (Line 45b & 46c):** Displaying aggregate statistics, analytical charts, and UI outputs derived from Data to competition judges and organizers during demos is authorized. Projects must load source Data locally rather than bundling it. Automated AI coding agents are permitted to process Data provided model training and retention opt-outs are active.  
-* **Termination (Line 54):** The license terminates automatically upon conclusion of the Hackathon Period; all local copies of Data and derived artifacts must be deleted.  
+* **Termination (Section 6):** The license ends automatically at the end of the Hackathon Period (or earlier under the license); use of the Data, including covered derivatives, must stop when the license ends. Copies need not be deleted unless the Licensor notifies otherwise in writing.
 * **Repository Storage Rule:** NEVER commit `*.zst`, `*.jsonl`, `data/raw/`, or `web/public/data/*.json` to version control. Current local summary files (bytes; KiB = bytes / 1,024, rounded):
   * `champions.json`: 389,669 B (380.54 KiB); `teams.json`: 2,516,542 B (2,457.56 KiB); `meta_summary.json`: 1,192 B (1.16 KiB); `objectives.json`: 123,827 B (120.92 KiB).
   * `slice3.json`: 6,786,701 B (6,627.64 KiB); `objective_priority.json`: 373,829 B (365.07 KiB); `team_profiles.json`: 244,388 B (238.66 KiB); `jungler_heatmap.json`: 529,769 B (517.35 KiB). Total: 10,965,917 B (10,708.90 KiB).
-* **Cloudflare Workers Static Assets target (not deployed):** Account creation and `npx wrangler whoami` verification are reported complete; `web/wrangler.jsonc`, a dry-run, deployment, and optional Cloudflare Access free tier (up to 50 users) remain pending.
+* **Cloudflare Workers Static Assets (deployed):** The live deployment serves the static app through `web/worker.ts` and `web/wrangler.jsonc`. The Worker enforces a custom password-only gate using the server-side `APP_PASSWORD` secret; this is not Cloudflare Access.
   * Client initialization fetches `/data/champions.json`, `/data/teams.json`, and `/data/meta_summary.json`; additional features request `objectives.json`, `slice3.json`, `objective_priority.json`, `team_profiles.json`, and `jungler_heatmap.json`. Local environments can consume the real ETL summaries.
   * If the core files fail to load, the frontend switches to a badged Synthetic Demo Dataset (`web/src/demoData.ts`).
   * An unobtrusive client-side "Load Data Bundle" multi-file JSON input allows reviewers executing the ETL locally to load serialized outputs directly into active browser memory without server uploads.  
-  * Cloudflare Access can block unauthenticated requests, but authenticated users still download client-side `dist/` JSONs; synthetic demo fallback remains relevant for public or unapproved aggregates. *Open Operational Item:* Ask organizers via official Discord whether pre-computed, non-reconstructible summary aggregates are permitted on staging URLs; local execution remains default.
+  * The custom gate blocks unauthenticated requests, but authenticated users still download client-side `dist/` JSONs; synthetic demo fallback remains relevant for public or unapproved aggregates. *Open Operational Item:* Ask organizers via official Discord whether pre-computed, non-reconstructible summary aggregates are permitted on hosted URLs; the password gate does not resolve this licensing question.
 
 ## **3.2 Riot Games Assets & Legal Jibber Jabber**
 
@@ -141,7 +141,7 @@ Once core draft management and scouting workflows (through Slice 4\) achieve ope
 
 ## **6.4 Implemented Slice 3.5 — Board-Native Draft Flow & Live Context Strip**
 
-Current implementation: `web/src/components/LiveContextStrip.tsx`, `FearlessStrip.tsx`, and `web/src/lib/blindRanking.ts`. Desktop uses exactly three 168px-high columns, a 12px typography floor, dark thin scrollbars, and separate copy / heading / metadata lines with chips on row 2; below 1024px the strip becomes an auto-height single-column stack. Browser QA remains open.
+Current implementation: `web/src/components/LiveContextStrip.tsx`, `FearlessStrip.tsx`, and `web/src/lib/blindRanking.ts`. Desktop uses exactly three 168px-high columns, a 12px typography floor, dark thin scrollbars, and separate copy / heading / metadata lines with chips on row 2; below 1024px the strip becomes an auto-height single-column stack. The Dec 22 audit fixes are recorded below; broader browser QA remains open.
 
 * **Stability:** The hidden duplicate `cockpit-layout` block formerly at `App.tsx:1135` and its `.cockpit-layout[hidden]` suppression were removed. Suggestion keys are namespaced (`col-comfort`, `col-responses`, `col-blinds`, `col-blinds-comfort`, `col-pace`, and three BP identities); `web/tests/live-context-strip.test.mjs` verifies 60/60 G1–G3 turn keys are unique, including the formerly duplicated `1:6:Blue:pick`. Draft, ban, Fearless-lock, and role-pool keys are canonicalized before exclusions, including lowercase `sejuani`.
 * **BP1:** `Own Pick Protection`, `Common Bans vs. {Enemy}`, and `Enemy Comfort`, with league-volume fallback for zero team data. Symmetric `Match bans` derive from bidirectional `this_role_only` pick replies, not observed ban pairs: each direction needs at least 8 games on `all` or 4 on `2026`; current `slice3.json` yields 18 / 11 pairs respectively. BP1 Odd/Even OP count and Match Bans InfoTip are already implemented.
@@ -237,7 +237,7 @@ Eligibility requires `n >= 20` / `8` (`all` / `2026`). On `all`, prioritize cand
 
 ## **Live Team Balance — Implemented Pre-Playtest**
 
-The live visualization uses a team-vs-team heading, Blue LEFT `←` and Red RIGHT `→`, and positive caption magnitudes; `Base` versus hover-preview labels distinguish a hypothetical pick. Internal `diff = blue - red` is unchanged. The inspected 15:00 snapshots lacked `xp_diff` and `baron_active`, so the model excludes them; removing the remaining coach-facing tooltip note is pending in the InfoTip Overhaul. The following original model design notes are retained for context where conditional language appears.
+The live visualization uses a team-vs-team heading, Blue LEFT `←` and Red RIGHT `→`, and positive caption magnitudes; `Base` versus hover-preview labels distinguish a hypothetical pick. Internal `diff = blue - red` is unchanged. The inspected 15:00 snapshots lacked `xp_diff` and `baron_active`, so the model excludes them; the completed InfoTip overhaul removes the stale coach-facing debug line and explains the model's limits. The following original model design notes are retained for context where conditional language appears.
 
 * Replace individual champion `3×3` scaling headlines with two draft-summed bars for `You` vs. `Enemy`, recalculated at each state (`1v2`, `3v2`, `4v5`, `5v5`): `Early Lead Built = P_state@15m − 50%`; `Late Conversion = actual_win − P_state@15m`. The first state model uses gold, XP (if available), drake and turret differentials, and Baron state; it is not `GD@15` alone.
 * Fit champion-agnostic state logistic baselines separately for 2025 and 2026, then joint Ridge models across all ten champion-role slots for both targets (`odds@15m − 50%`, `actual_win − odds@15m`). Sum locked-slot effects; unfilled roles contribute the role average (`0%`). Ridge shrinks thin-sample champion effects and avoids double-counting common pairings.
@@ -311,28 +311,29 @@ The live visualization uses a team-vs-team heading, Blue LEFT `←` and Red RIGH
 
 \$\$\\text{sim}(c\_1, c\_2) \= \\frac{v\_{c1} \\cdot v\_{c2}}{\|v\_{c1}\|*2 \\cdot \|v*{c2}\|\_2}\$\$
 
-# **9\. Implementation Status & Scope (Dec 21, 2026\)**
+# **9\. Implementation Status & Scope (Dec 22, 2026\)**
+
+## **Dec 22 QA / Audit Update**
+
+* **Enemy Pick Order Habits:** Uses global `P1–P5` / `P6–P10` buckets; each role's own observed `n` is the denominator, and the shares render as a 100% stacked bar.
+* **Safe Openers / Jungler Heatmap:** Captions identify Safe Openers as a blind-pick proxy, not observed blind-pick results, and pre-15 heatmap kills / skirmishes as a location proxy, not proof of fight initiation. Role-game denominators, enemy-slice coverage, selected heatmap slice, and zero-game states are disclosed.
+* **Brief (`BriefView.tsx`):** Common-pick Fearless checks apply the combined cross-team lock set to both teams' pools; `picks.length === 10` gates the `Final` balance label and complete `10 picks` assessment.
+* **Series invalidation (`App.tsx`):** Editing a game with later progress prompts for confirmation; continuing clears dependent later-game drafts, results, and notes together.
 
 ## **Implemented — Slices 1–3, Slice 3.5 & Pre-Playtest Features**
 
 * Draft workflow, role inference, opponent scouting, BP1/BP2 tendencies, duos, expected-delta Blindability, response patterns, and Objective Odds are implemented. The global year filter and synthetic demo fallback remain part of the shipped workflow.
-* Slice 3.5 Draft Cockpit, Fight Tendency, and Live Team Balance are implemented as described above; browser QA and commit remain open. Slice 4 Fearless Lookahead is not complete.
+* Slice 3.5 Draft Cockpit, Fight Tendency, and Live Team Balance are implemented as described above; the Dec 22 audit fixes are complete, while broader browser QA and commit remain open. Slice 4 Fearless Lookahead is not complete.
 * **Prep (`web/src/components/PrepView.tsx`):** Enemy ban labels are `Most Banned | Most Faced`; Objective Priority compares with the same-state league baseline. `Safe Openers` is present: one shared-engine candidate per role, up to three in the detail, with Team / Meta and Flex plus enemy made-ban or role-pool matchup chips. Ban risk requires top-five combined `bp1_made` / `bp2_made`, at least 10% of enemy slice games and at least 10 enemy games; Shared requires 2 role-pool games, or 1 for 2026 with fewer than 20 enemy games. No enemy slice sample means no matchup chip. The second modal tab, `Resilience (q_covered)`, preserves the scatter, `Show unavailable`, and `Show math inputs`.
 * **Brief:** `web/src/components/BriefView.tsx`, `JunglerHeatmap.tsx`, `web/src/lib/damageType.ts`, `etl/build_jungler_heatmap.py`, and `etl/test_jungler_heatmap.py` implement the view; `BriefPlaceholder.tsx` is deleted. Champion composition uses a static `AD | AP | Hybrid | Tank / Utility` classification, not observed damage. The balanced two-column activity row places Fight Tendency and Active Verified Kit Synergies on the left and a horizontal card with a 248px heatmap, controls, legend, status, and readouts on the right.
 * **Heatmap:** Pre-15-minute (`<= 900s`) jungler kill involvement is exported as a 56×56 Gaussian KDE; intensity is normalized within each selection, not comparable as absolute event volume. Lineup positions use Blue JGL `(0.26, 0.46)` and Red JGL `(0.74, 0.54)`; objective readouts include `Grubs vs. Drakes`, with an honest zero-game empty state. A `POST-GAME BRIEF` divider precedes Fearless Eliminated, Series Notes, `Save Note`, and `Copy Brief`; Bo3 / Bo5 clinch and the 2026 First Selection handoff are supported.
 
-## **Planned — Pre-Playtest & Post-Playtest**
+## **Remaining QA & Operations Items — Current Snapshot**
 
-* **Pre-playtest:** Complete pending QA and InfoTips, then Slice 4 Fearless Lookahead. Only after these gates, run Diamond+ playtests.
-* **Post-playtest:** Remaining Slice 5 Jungle Proximity %, `GD@15` / `CSD@15`, followed by the `App.css` architecture pass and playtest fixes. The old standalone Slice 6 Scaling Power Curve is not a roadmap deliverable; see Live Team Balance above.
+* **Browser QA:** Remaining checks include `d2` hover stutter; `d3` side panels / bans / double rotations; `b3` jungler heatmap; `g1` G1→G2 carryover and New Series reset; `g2` Response Patterns modal and P6 notice; and `g4` typography floor and Riot disclaimer. The InfoTip overhaul is complete.
+* **Licensing / hosted data:** The Cloudflare deployment is live behind the custom server-side password gate. Ask organizers via official Discord whether pre-computed, non-reconstructible summary aggregates are permitted on the hosted site; the gate does not resolve the license question, and local execution remains the default.
 
-## **Pending Pre-Deploy Tasks — Current Snapshot**
-
-* **InfoTip Overhaul (not yet run):** Across Prep, Draft, and Brief, remove the stale `xp_diff` / `baron_active` debug line, replace legacy `3 Made | 3 Faced`, `BLUE - RED`, and old heatmap copy, and add `Viable Blinds` caveats and the Bo5 second-pick hint. BP1 Odd/Even and Match Bans InfoTip are already done.
-* **Browser QA:** `d2` hover stutter; `d3` side panels / bans / double rotations; `b3` jungler heatmap; `g1` G1→G2 carryover and New Series reset; `g2` Response Patterns modal and P6 notice; `g3` InfoTips; `g4` typography floor and Riot disclaimer.
-* **Cloudflare staging & release:** Create `web/wrangler.jsonc` for assets-only `single-page-application` and add `.wrangler/` to `.gitignore`; verify `dist/` against Free-plan limits (20,000 files / 25 MiB per file); run `npx wrangler deploy --dry-run` and `npx wrangler dev`; decide public versus Cloudflare Access with the license / organizer check above, commit a clean worktree when authorized, and deploy. None of these deployment steps is complete.
-
-# **10\. Prioritized Roadmap & Scope Discipline (→ Jan 12, 2027\)**
+# **10\. Prioritized Roadmap & Scope Discipline (→ Jan 12, 2027\) -- OUTDATED BY 22/12 **
 
 The order below is the pre-playtest gate: live draft decision support comes before Diamond+ validation. Items are planned unless explicitly marked implemented or completed.
 

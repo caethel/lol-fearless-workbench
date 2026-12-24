@@ -13,6 +13,7 @@ from etl.build_slice2 import (
     _scan_feeds,
     _orientation,
     _player_role_scores,
+    _role_confidence_flag,
     build_slot_matrix,
     build_team_matchup_record,
     early_sampling_window,
@@ -57,6 +58,17 @@ def test_soft_champion_prior_yields_to_dominant_jungle_and_vision_signals():
 
     assert assignments == ("JGL", "SUP", "MID", "BOT", "TOP")
     assert margin >= 0
+
+
+@pytest.mark.parametrize("champion", ["Miss Fortune", "Ashe", "Jinx"])
+def test_extreme_non_top_prior_penalizes_top_and_flags_override(champion):
+    player = InferredPlayer("1", champion.casefold(), champion, ["BOT"])
+
+    scores = _player_role_scores(player)
+
+    assert scores[ROLES.index("TOP")] == -5.0
+    assert _role_confidence_flag(player, "TOP") == "warning: hard lane prior overridden"
+    assert _role_confidence_flag(player, "BOT") is None
 
 
 def test_spawn_relative_windows_and_pre_patch_position_relaxation():

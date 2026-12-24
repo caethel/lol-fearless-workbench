@@ -1,4 +1,5 @@
 import type { Role, YearSlice } from './sliceData'
+import { MIN_FLEX_SHARE, wilsonLB } from './blindRanking'
 
 export type FightBucketName = 'pre15' | 'post15' | 'behind' | 'ahead'
 
@@ -75,6 +76,20 @@ export type TeamProfiles = {
 }
 
 export const BALANCE_MIN_GAMES = 10
+export const PACE_MIN_GAMES: Record<YearSlice, number> = { all: 20, y2026: 8 }
+
+export function getPaceCandidateScore(
+  stats: { games: number; wins: number },
+  totalRoleGames: number,
+  yearSlice: YearSlice,
+) {
+  if (!Number.isFinite(stats.games) || !Number.isFinite(stats.wins)
+    || !Number.isFinite(totalRoleGames) || totalRoleGames <= 0
+    || stats.games < PACE_MIN_GAMES[yearSlice] || stats.games > totalRoleGames
+    || stats.games / totalRoleGames < MIN_FLEX_SHARE
+    || stats.wins < 0 || stats.wins > stats.games) return undefined
+  return wilsonLB(stats.wins, stats.games)
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)

@@ -207,6 +207,12 @@ def aggregate_year_slice(
         "champion_key": "", "champion_name": "", "games": 0, "wins": 0,
         "residual_sum": 0.0,
     })
+    league_pair_stats: dict[tuple[str, str, str], dict[str, Any]] = defaultdict(lambda: {
+        "champ_a_key": "", "champ_a_name": "", "champ_b_key": "", "champ_b_name": "",
+        "games": 0, "wins": 0, "blue_games": 0, "red_games": 0,
+        "baseline_sum": 0.0, "synergy_residual_sum": 0.0,
+    })
+    role_totals = {role: 0 for role in ROLES}
     team_stats: dict[str, dict[str, Any]] = {}
     response_stats: dict[tuple[str, str], dict[str, Any]] = {}
     this_role_response_stats: dict[tuple[str, str], dict[str, Any]] = {}
@@ -259,6 +265,7 @@ def aggregate_year_slice(
             by_role = {pick["role"]: pick for pick in team["picks"]}
             for pick in team["picks"]:
                 role_pick_counts[pick["role"]][pick["key"]] += 1
+                role_totals[pick["role"]] += 1
                 this_role_response_stats.setdefault((pick["key"], pick["role"]), {
                     "champion_key": pick["key"], "champion_name": pick["name"],
                     "role": pick["role"], "N": 0, "replies": {},
@@ -398,6 +405,50 @@ def aggregate_year_slice(
                 baseline = baselines[team["side"]]["p_base"]
                 record["baseline_sum"] += baseline
                 record["synergy_residual_sum"] += residual
+                league_key = (category, pick_a["key"], pick_b["key"])
+                league_record = league_pair_stats[league_key]
+                league_record.update({
+                    "champ_a_key": pick_a["key"], "champ_a_name": pick_a["name"],
+                    "champ_b_key": pick_b["key"], "champ_b_name": pick_b["name"],
+                })
+                league_record["games"] += 1
+                league_record["wins"] += int(game["winner_team_id"] == team_id)
+                league_record[f"{team['side'].lower()}_games"] += 1
+                league_record["baseline_sum"] += baseline
+                league_record["synergy_residual_sum"] += residual
+
+    serialized_pair_stats = []
+    for (category, champ_a_key, champ_b_key), record in league_pair_stats.items():
+        role_a, role_b = DUO_ROLES[category]
+        games = record["games"]
+        delta_a = champion_deltas[(champ_a_key, role_a)]
+        delta_b = champion_deltas[(champ_b_key, role_b)]
+        serialized_pair_stats.append({
+            "role_pair": category,
+            "champ_a_key": champ_a_key,
+            "champ_a_name": record["champ_a_name"],
+            "role_a": role_a,
+            "champ_a_games": champion_stats[(champ_a_key, role_a)]["games"],
+            "champ_b_key": champ_b_key,
+            "champ_b_name": record["champ_b_name"],
+            "role_b": role_b,
+            "champ_b_games": champion_stats[(champ_b_key, role_b)]["games"],
+            "games": games,
+            "wins": record["wins"],
+            "blue_games": record["blue_games"],
+            "red_games": record["red_games"],
+            "baseline_rate": record["baseline_sum"] / games,
+            "delta_a": delta_a,
+            "delta_b": delta_b,
+            "synergy": ally_synergy(
+                record["synergy_residual_sum"], games, delta_a, delta_b,
+                HYPERPARAMETERS["m_syn"],
+            ),
+        })
+    serialized_pair_stats.sort(key=lambda row: (
+        row["role_pair"], row["champ_a_name"], row["champ_b_name"],
+        row["champ_a_key"], row["champ_b_key"],
+    ))
 
     serialized_teams = {}
     for team_id, team in team_stats.items():
@@ -500,6 +551,8 @@ def aggregate_year_slice(
         "games": len(selected),
         "incomplete_ban_games": sum(game.get("ban_count", 10) != 10 for game in selected),
         "team_games": side_total_games,
+        "role_totals": role_totals,
+        "pair_stats": serialized_pair_stats,
         "league_baseline": side_expected_wins / side_total_games if side_total_games else 0.0,
         "baselines": baselines,
         "blindability": sorted(blindability, key=lambda row: (-row["blind"], row["champion_name"], row["role"])),
@@ -520,6 +573,8 @@ def aggregate_slice3(game_records: list[dict[str, Any]]) -> dict[str, Any]:
             "hyperparameters": dict(HYPERPARAMETERS),
             "downside_method": DOWNSIDE_METHOD,
             "verified_duos_patch": verified_patch,
+            "pair_stats_source": "slice3_drafts.pkl",
+            "pair_stats_role_provenance": "from_cache_unverified_roles",
         },
         "all": aggregate_year_slice(game_records, verified_duos=verified_duos),
         "y2026": aggregate_year_slice(game_records, "2026", verified_duos),

@@ -50,7 +50,6 @@
     { "champs": ["Gragas", "Yasuo"], "roles": ["JGL", "MID"] },
     { "champs": ["Ivern", "Yasuo"], "roles": ["JGL", "MID"] },
     { "champs": ["Wukong", "Hwei"], "roles": ["JGL", "MID"] },
-    { "champs": ["Hecarim", "Annie"], "roles": ["JGL", "MID"] },
     { "champs": ["Diana", "Yasuo"], "roles": ["JGL", "MID"] },
     { "champs": ["Renekton", "Nidalee"], "roles": ["TOP", "JGL"] },
     { "champs": ["Renekton", "Taliyah"], "roles": ["TOP", "JGL"] },

@@ -1,22 +1,19 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import ChampionPortrait from './ChampionPortrait'
 import JunglerHeatmap from './JunglerHeatmap'
 import { formatBalanceCaption, formatDirectionalPp, getFightTagPresentation } from './PassBInsights'
 import { liveBalanceReadout } from '../lib/liveBalance'
 import { damageTypeForChampion, type DamageType } from '../lib/damageType'
+import InfoTip from './InfoTip'
 import { getBalanceCoefficient, getTeamFightProfile, type TeamProfiles } from '../lib/teamProfiles'
-import type { Role, Side, Slice3Duo, SliceData, Team, YearSlice } from '../lib/sliceData'
+import type { Role, Side, Team, YearSlice } from '../lib/sliceData'
 
 export type BriefPick = {
   championKey: string
   championName: string
   side: Side
   role?: Role
-}
-
-export type BriefLockedPick = BriefPick & {
-  teamId: string
-  game: number
 }
 
 type Handoff = {
@@ -37,17 +34,16 @@ type BriefViewProps = {
   currentWinner?: Side
   seriesWinsBefore: Record<string, number>
   nextGameHasDraft: boolean
-  data: SliceData | null
   profiles: TeamProfiles | null
   yearSlice: YearSlice
   picks: BriefPick[]
-  lockedPicks: BriefLockedPick[]
   priorNotes: { game: number; note: string }[]
   note: string
   onNotesChange: (note: string) => void
   onCommit: (handoff: Handoff) => void
   onNavigate: (destination: 'prep' | 'draft') => void
   onStartNewSeries: () => void
+  onContinueToSeries: () => void
 }
 
 const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
@@ -67,10 +63,6 @@ function otherSide(side: Side): Side {
   return side === 'Blue' ? 'Red' : 'Blue'
 }
 
-function percent(value: number | null) {
-  return value === null ? '—' : `${(value * 100).toFixed(1)}%`
-}
-
 function compactPaceLabel(label: string) {
   if (label === 'Early Fighter') return 'Pre-15'
   if (label === 'Late Fighter') return 'Post-15'
@@ -87,40 +79,6 @@ function damageCounts(picks: BriefPick[]) {
     else unclassified.push(pick.championName)
   }
   return { counts, unclassified }
-}
-
-function verifiedPairsForSide(team: Team | undefined, side: Side, picks: BriefPick[], data: SliceData | null, yearSlice: YearSlice) {
-  if (!team) return []
-  const verified = data?.slice3?.[yearSlice]?.teams[team.id]?.verified_duos
-  if (!verified) return []
-  return (['JGL+MID', 'BOT+SUP'] as const).flatMap((category) => {
-    const duos = verified[category] as Slice3Duo[]
-    const [roleA, roleB] = category.split('+') as [Role, Role]
-    return duos.flatMap((duo) => {
-      const currentSidePicks = picks.filter((pick) => pick.side === side)
-      const firstLocked = currentSidePicks.some((pick) => pick.championKey === duo.champion_a.champion_key && pick.role === roleA)
-      const secondLocked = currentSidePicks.some((pick) => pick.championKey === duo.champion_b.champion_key && pick.role === roleB)
-      return firstLocked && secondLocked ? [{ duo, roleA, roleB }] : []
-    })
-  })
-}
-
-function lostVerifiedPairs(team: Team | undefined, teamLocks: BriefLockedPick[], data: SliceData | null, yearSlice: YearSlice) {
-  if (!team) return []
-  const verified = data?.slice3?.[yearSlice]?.teams[team.id]?.verified_duos
-  if (!verified) return []
-  const locked = new Map(teamLocks.map((pick) => [pick.championKey, pick.game]))
-  return (['JGL+MID', 'BOT+SUP'] as const).flatMap((category) => {
-    const duos = verified[category] as Slice3Duo[]
-    const [roleA, roleB] = category.split('+') as [Role, Role]
-    return duos.flatMap((duo) => {
-      const gameA = locked.get(duo.champion_a.champion_key)
-      const gameB = locked.get(duo.champion_b.champion_key)
-      return gameA !== undefined || gameB !== undefined
-        ? [{ duo, roleA, roleB, gameA, gameB }]
-        : []
-    })
-  })
 }
 
 function BalanceDrivers({ picks, profiles, yearSlice, axis }: {
@@ -171,18 +129,23 @@ export default function BriefView({
   currentWinner,
   seriesWinsBefore,
   nextGameHasDraft,
-  data,
   profiles,
   yearSlice,
   picks,
-  lockedPicks,
   priorNotes,
   note,
   onNotesChange,
   onCommit,
   onNavigate,
   onStartNewSeries,
+  onContinueToSeries,
 }: BriefViewProps) {
+  const briefRootRef = useRef<HTMLDivElement>(null)
+  const [junglerHeader, setJunglerHeader] = useState<HTMLElement | null>(null)
+  useEffect(() => {
+    const target = briefRootRef.current?.querySelector('.jungler-heatmap-heading > div')
+    if (target instanceof HTMLElement) setJunglerHeader(target)
+  }, [])
   const [winner, setWinner] = useState<Side | ''>(currentWinner ?? '')
   const [holder, setHolder] = useState<Side | ''>(currentWinner ? otherSide(currentWinner) : '')
   const [choiceType, setChoiceType] = useState<'side' | 'order' | ''>('')
@@ -198,26 +161,11 @@ export default function BriefView({
     yearSlice,
   )
   const caption = formatBalanceCaption(balance.early, balance.late)
+  const isCompleteDraft = picks.length === 10
   const bluePicks = picks.filter((pick) => pick.side === 'Blue')
   const redPicks = picks.filter((pick) => pick.side === 'Red')
   const blueDamage = damageCounts(bluePicks)
   const redDamage = damageCounts(redPicks)
-  const activePairs = [
-    ...verifiedPairsForSide(blueTeam, 'Blue', picks, data, yearSlice).map((pair) => ({ ...pair, team: blueTeam, side: 'Blue' as const })),
-    ...verifiedPairsForSide(redTeam, 'Red', picks, data, yearSlice).map((pair) => ({ ...pair, team: redTeam, side: 'Red' as const })),
-  ]
-  const currentGameLocks: BriefLockedPick[] = picks.map((pick) => ({
-    ...pick,
-    teamId: pick.side === 'Blue' ? blueTeamIdentity : redTeamIdentity,
-    game,
-  }))
-  const allFearlessLocks = [...lockedPicks, ...currentGameLocks]
-  const blueLocks = allFearlessLocks.filter((pick) => pick.teamId === blueTeamIdentity)
-  const redLocks = allFearlessLocks.filter((pick) => pick.teamId === redTeamIdentity)
-  const blueLostDuos = lostVerifiedPairs(blueTeam, blueLocks, data, yearSlice)
-  const redLostDuos = lostVerifiedPairs(redTeam, redLocks, data, yearSlice)
-  const blueCommonPicks = lostCommonPicks(blueTeam, blueLocks, yearSlice)
-  const redCommonPicks = lostCommonPicks(redTeam, redLocks, yearSlice)
   const winnerIdentity = winner === 'Blue' ? blueTeamIdentity : winner === 'Red' ? redTeamIdentity : ''
   const projectedWins = winnerIdentity ? (seriesWinsBefore[winnerIdentity] ?? 0) + 1 : 0
   const clinched = Boolean(winner && projectedWins >= winsNeeded)
@@ -229,14 +177,11 @@ export default function BriefView({
   async function copyBrief() {
     const blueTypes = damageSummary(blueDamage.counts)
     const redTypes = damageSummary(redDamage.counts)
-    const activeLockedDuos = activePairs.map(({ duo }) => `${duo.champion_a.champion_name} + ${duo.champion_b.champion_name}`)
-    const fearlessDuos = [...blueLostDuos, ...redLostDuos].map(({ duo }) => `${duo.champion_a.champion_name} + ${duo.champion_b.champion_name}`)
     const summary = [
       `G${game} · ${blueTeam?.name ?? 'Blue'} vs ${redTeam?.name ?? 'Red'}`,
+      `Picks: Blue ${bluePicks.map((pick) => pick.championName).join(', ') || '—'}; Red ${redPicks.map((pick) => pick.championName).join(', ') || '—'}`,
       `Composition: Blue ${blueTypes}; Red ${redTypes}`,
       `Balance: ${caption}`,
-      `Active locked verified duos: ${activeLockedDuos.length ? activeLockedDuos.join('; ') : 'None currently active'}`,
-      `Fearless-eliminated verified duos: ${fearlessDuos.length ? fearlessDuos.join('; ') : 'None recorded'}`,
       `G${game} note: ${note.trim() || 'None'}`,
     ].join('\n')
     try {
@@ -276,9 +221,9 @@ export default function BriefView({
   const redName = redTeam?.name ?? 'Red'
 
   return (
-    <div className="brief-view">
+    <div className="brief-view" ref={briefRootRef}>
       <header className="brief-summary-header">
-        <div><span className="brief-eyebrow">POST-DRAFT · G{game} / {formatName(format)}</span><h2>Pre-Game Brief</h2></div>
+        <div><span className="brief-eyebrow">POST-DRAFT · G{game} / {formatName(format)}</span><h2>60-Second Game Recap</h2></div>
         <div className="brief-matchup">
           <span className="brief-team-name is-blue">{blueName}{blueTeam && blueTeam.id === myTeamId && <b>MY TEAM</b>}</span>
           <strong>VS</strong>
@@ -292,8 +237,9 @@ export default function BriefView({
         <BriefLineup side="Red" name={redName} isMyTeam={redTeam?.id === myTeamId} picks={redPicks} />
       </section>
 
-      <section className="brief-card brief-balance-card" aria-label="Final team balance">
-        <div className="brief-card-heading"><h3>Final 0–15m / 15m+ Balance</h3><span>{yearSlice === 'y2026' ? '2026 ONLY' : 'ALL (25–26)'}</span></div>
+      <section className="brief-card brief-balance-card" aria-label={isCompleteDraft ? 'Final team balance' : 'Current balance (incomplete draft)'}>
+        <div className="brief-card-heading"><h3>{isCompleteDraft ? 'Final 0–15m / 15m+ Balance' : 'Current balance (incomplete draft)'}</h3>
+          <span>{isCompleteDraft ? '' : `In progress (${picks.length}/10 picks) · `}{yearSlice === 'y2026' ? '2026 ONLY' : 'ALL (25–26)'}</span></div>
         <div className="brief-balance-axis-row" aria-hidden="true"><span />
           <div className="brief-balance-axis"><span>← {blueName}</span><strong>0</strong><span>{redName} →</span></div>
           <span />
@@ -306,7 +252,13 @@ export default function BriefView({
       </section>
 
       <section className="brief-card brief-damage-card" aria-label="Champion composition split">
-        <div className="brief-card-heading"><h3>Champion Composition</h3><span>Primary champion damage and utility profile</span></div>
+        <div className="brief-card-heading"><div><div className="infotip-heading"><h3>Champion Composition</h3><InfoTip metric="Champion Composition" lines={[
+          'Shows what enemies build against: Armor, magic resistance, mixed damage, or tank and utility picks.',
+        ]} details={[
+          'Four buckets: AD | AP | Hybrid | Tank / Utility.',
+          'Hybrid covers mixed-damage carries: Jax, Kai’Sa, Kog’Maw and Varus.',
+          'Tank / Utility picks do not drive Armor or magic resistance itemization.',
+        ]} /></div><p className="ui-explanation coaching-caption">Groups drafted champs by the resistance enemies actually build (Armor, MR, mixed, or tank/utility).</p></div></div>
         <DamageTeam label="Blue" name={blueName} damage={blueDamage} picks={bluePicks} />
         <DamageTeam label="Red" name={redName} damage={redDamage} picks={redPicks} />
       </section>
@@ -314,53 +266,22 @@ export default function BriefView({
       <div className="brief-activity-row">
         <div className="brief-activity-left">
           <section className="brief-card brief-fight-card" aria-label="Fight tendency comparison">
-            <div className="brief-card-heading"><h3>Fight Tendency</h3><span>League-normalized · same axes as Prep</span></div>
+            <div className="brief-card-heading"><h3>Fight Tendency</h3><span className="ui-explanation">League-normalized · same axes as Prep</span></div>
             <div className="brief-fight-comparison">
               <div className="brief-fight-team"><strong className="is-blue">{blueName}</strong><TeamFightRows team={blueTeam} profiles={profiles} yearSlice={yearSlice} /></div>
               <div className="brief-fight-team"><strong className="is-red">{redName}</strong><TeamFightRows team={redTeam} profiles={profiles} yearSlice={yearSlice} /></div>
             </div>
           </section>
 
-          <section className="brief-card brief-active-duos" aria-label="Active verified kit synergies">
-            <div className="brief-card-heading"><h3>Active Verified Kit Synergies</h3><span>Verified pairs actually locked this game</span></div>
-            {activePairs.length ? activePairs.map(({ duo, roleA, roleB, side, team }) => <div className="brief-active-duo" key={`${team?.id}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}>
-              <span className={`brief-side-label is-${side.toLowerCase()}`}>{team?.name ?? side}</span>
-              <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key} className="brief-duo-portrait" />
-              <b>{duo.champion_a.champion_name} · {roleA}</b><span>+</span>
-              <ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key} className="brief-duo-portrait" />
-              <b>{duo.champion_b.champion_name} · {roleB}</b>
-            </div>) : <p className="brief-empty">No active verified duo is locked in this draft.</p>}
-          </section>
         </div>
 
         <JunglerHeatmap blueTeamId={blueTeam?.id ?? blueTeamIdentity} redTeamId={redTeam?.id ?? redTeamIdentity}
           myTeamId={myTeamId} blueTeamName={blueName} redTeamName={redName} yearSlice={yearSlice} picks={picks} />
+        {junglerHeader && createPortal(
+          <p className="ui-explanation coaching-caption jungler-heatmap-coach-caption">Maps pre-15 kills and skirmishes; objectives are separate, and events do not prove fight initiation.</p>,
+          junglerHeader,
+        )}
       </div>
-
-      <div className="brief-post-divider"><span aria-hidden="true" /><h3>POST-GAME BRIEF</h3><span aria-hidden="true" /></div>
-
-      <section className="brief-card brief-fearless-card" aria-label="Fearless eliminated">
-        <div className="brief-card-heading"><h3>Fearless Eliminated</h3><span>{game === 1 ? 'G1 picks locked heading into G2' : `Cumulative G1–G${game} locks · ${yearSlice === 'all' ? 'all-slice' : '2026'} pools`}</span></div>
-        <div className="brief-current-locks" aria-label="Picks locked from this game">
-          {(['Blue', 'Red'] as const).map((side) => <div className={`brief-current-locks-team is-${side.toLowerCase()}`} key={side}>
-            <strong>{side} 5</strong>
-            <div>{picks.filter((pick) => pick.side === side).map((pick) => <span className="brief-current-lock" key={`${pick.championKey}:${side}`}>
-              <ChampionPortrait name={pick.championName} championKey={pick.championKey} className="brief-current-lock-portrait"
-                title={`${pick.championName} · ${pick.role ?? 'Role unassigned'} · Picked this game — locked for next game`} />
-              <small>{pick.championName} · {pick.role ?? '—'}</small>
-            </span>)}</div>
-          </div>)}
-        </div>
-        <p className="brief-lock-explanation">{game === 1
-          ? 'G1’s 10 picks are the locks that eliminate common comfort picks and verified duos heading into G2.'
-          : `Showing prior G1–G${game - 1} locks plus this game’s G${game} picks; together they define the pool for the next game.`}</p>
-        <div className="brief-eliminated-grid">
-          <LostCommonPicks picks={blueCommonPicks} label={blueName} side="Blue" />
-          <LostCommonPicks picks={redCommonPicks} label={redName} side="Red" />
-          <LostDuos team={blueTeam} duos={blueLostDuos} side="Blue" />
-          <LostDuos team={redTeam} duos={redLostDuos} side="Red" />
-        </div>
-      </section>
 
       <section className="brief-card brief-notes-card" aria-label="Series notes and copy brief">
         <div className="brief-card-heading"><h3>Series Notes</h3><button type="button" className="brief-copy-button" onClick={() => void copyBrief()}>{copied ? 'Copied' : 'Copy Brief'}</button></div>
@@ -375,6 +296,7 @@ export default function BriefView({
 
       <section className="brief-card brief-handoff-card" aria-label="Winner and first selection handoff">
         <div className="brief-card-heading"><h3>Winner + 2026 First Selection</h3><span>Step 1 · Record result</span></div>
+        <p className="brief-lock-explanation ui-explanation">Second Pick can grow more valuable later in a Bo5 as Fearless locks away top blind picks.</p>
         <div className="brief-winner-buttons" role="group" aria-label={`Winner of game ${game}`}>
           <button type="button" className={winner === 'Blue' ? 'is-selected team-blue' : ''} aria-pressed={winner === 'Blue'} onClick={() => chooseWinner('Blue')}>{blueName} Won G{game}</button>
           <button type="button" className={winner === 'Red' ? 'is-selected team-red' : ''} aria-pressed={winner === 'Red'} onClick={() => chooseWinner('Red')}>{redName} Won G{game}</button>
@@ -409,59 +331,17 @@ export default function BriefView({
             </div>
           </>}
       </section>
+      <footer className="prep-footer brief-continue-footer">
+        <div className="prep-continue-group">
+          <button type="button" onClick={onContinueToSeries}>Continue to Series Tradeoffs →</button>
+        </div>
+      </footer>
     </div>
   )
 }
 
 function formatName(format: 1 | 3 | 5) {
   return `Bo${format}`
-}
-
-function lostCommonPicks(team: Team | undefined, teamLocks: BriefLockedPick[], yearSlice: YearSlice) {
-  if (!team) return { picks: [], unavailable: true }
-  const gamesPlayed = yearSlice === 'all' ? team.gamesPlayed : team.gamesPlayedByYear['2026']
-  const pools = team.rolePools?.[yearSlice]
-  if (!pools) return { picks: [], unavailable: true }
-  const picks = teamLocks.map((lock) => {
-    const poolRoles = lock.role ? [lock.role] : roles
-    const stats = poolRoles.flatMap((role) => {
-      const row = pools[role]?.[lock.championKey]
-      return row ? [{ role, stats: row }] : []
-    }).sort((left, right) => right.stats.games - left.stats.games)[0]
-    return { ...lock, role: stats?.role ?? lock.role, stats: stats?.stats, playrate: stats && gamesPlayed > 0 ? stats.stats.games / gamesPlayed : null }
-  }).sort((left, right) => (right.stats?.games ?? -1) - (left.stats?.games ?? -1))
-  return { picks: picks.slice(0, 6), unavailable: false }
-}
-
-function LostCommonPicks({ picks, label, side }: {
-  picks: ReturnType<typeof lostCommonPicks>
-  label: string
-  side: Side
-}) {
-  return <div className={`brief-lost-picks is-${side.toLowerCase()}`}>
-    <strong>{label} · Lost Common Picks</strong>
-    {picks.unavailable ? <p className="brief-empty">Role-pool data unavailable for this team.</p> : picks.picks.length ? <ul>{picks.picks.map((pick) => <li key={`${pick.championKey}:${pick.game}`}>
-      <ChampionPortrait name={pick.championName} championKey={pick.championKey} className="brief-lost-portrait" />
-      <span><b>{pick.championName} · {pick.role ?? 'Role unassigned'}</b><small>{pick.stats ? `${percent(pick.playrate)} playrate · ${percent(pick.stats.games ? pick.stats.wins / pick.stats.games : null)} winrate · ${pick.stats.wins}–${pick.stats.games - pick.stats.wins}` : 'No role-pool sample in this slice'} · Locked G{pick.game}</small></span>
-    </li>)}</ul> : <p className="brief-empty">No prior picks with role-pool evidence are locked.</p>}
-  </div>
-}
-
-function LostDuos({ team, duos, side }: {
-  team?: Team
-  duos: ReturnType<typeof lostVerifiedPairs>
-  side: Side
-}) {
-  return <div className={`brief-lost-duos is-${side.toLowerCase()}`}>
-    <strong>{team?.name ?? side} · Lost Verified Duos</strong>
-    {duos.length ? duos.slice(0, 8).map(({ duo, roleA, roleB, gameA, gameB }) => <div className="brief-lost-duo" key={`${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}>
-      <span><ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key} className="brief-lost-portrait" />
-        <b>{duo.champion_a.champion_name} · {roleA}</b>{gameA !== undefined && <small>Locked G{gameA}</small>}</span>
-      <span aria-hidden="true">+</span>
-      <span><ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key} className="brief-lost-portrait" />
-        <b>{duo.champion_b.champion_name} · {roleB}</b>{gameB !== undefined && <small>Locked G{gameB}</small>}</span>
-    </div>) : <p className="brief-empty">No verified duo is lost to Fearless yet.</p>}
-  </div>
 }
 
 function BriefLineup({ side, name, isMyTeam, picks }: { side: Side; name: string; isMyTeam: boolean; picks: BriefPick[] }) {

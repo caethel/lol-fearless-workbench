@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import ChampionPortrait from './ChampionPortrait'
+import InfoTip from './InfoTip'
 import type { Role, Side, YearSlice } from '../lib/sliceData'
 import {
   decodeHeatmapKde,
@@ -160,7 +161,6 @@ export default function JunglerHeatmap({
     return () => window.removeEventListener('resize', draw)
   }, [density])
 
-  const metadata = dataset?.meta
   const zoneShares = selectedData?.zoneShares
   const objectiveSide = selectedData?.objectiveSide
   const percent = (value: number | null | undefined) => value === null || value === undefined ? '—' : `${value.toFixed(0)}%`
@@ -194,14 +194,16 @@ export default function JunglerHeatmap({
           <div>
             <h3>Pre-15m Jungler Activity</h3>
             <p>{activeTeamName} · {yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'}</p>
+            <p className="jungler-heatmap-scope">Overall team tendency · historical activity; current picks are overlay markers only.</p>
           </div>
-          <details className="jungler-heatmap-info">
-            <summary aria-label="Jungler heatmap methodology">?</summary>
-            <div role="tooltip">
-              <p>Each team × slice × side uses a normalized 56×56 Gaussian KDE (σ {metadata?.density.sigma_cells ?? 2.6}) of jungler kills and skirmishes at ≤ {metadata?.time_limit_seconds ?? 900}s.</p>
-              <p>Objectives are shown as Grub/Herald vs. Drake shares rather than pit blobs, keeping team objective takes separate from jungler kill locations.</p>
-            </div>
-          </details>
+          <InfoTip metric="Pre-15m Jungler Activity" lines={[
+            'The heatmap shows pre-15 jungler kill and skirmish locations, not confirmed fight initiation.',
+            'Champions sit on lanes to help spot possible strong-side pressure.',
+          ]} details={[
+            'A smooth 56×56 Gaussian KDE (kernel density estimate) maps jungler kill and skirmish locations at ≤ 900s; the ramp runs Low → High.',
+            'Objectives below summarize Grubs/Herald vs. Drakes takes separately; neither objective counts nor kill/skirmish locations establish who initiated a fight.',
+            'Zero-game slices, such as 100T in 2026, remain empty.',
+          ]} />
         </header>
 
         <div className="jungler-heatmap-filters">

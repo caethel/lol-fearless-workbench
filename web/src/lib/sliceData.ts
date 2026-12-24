@@ -98,6 +98,26 @@ export type Slice3Duo = {
   synergy: number
 }
 
+export type Slice3PairStats = {
+  role_pair: 'JGL+MID' | 'BOT+SUP'
+  champ_a_key: string
+  champ_a_name: string
+  role_a: Role
+  champ_a_games: number
+  champ_b_key: string
+  champ_b_name: string
+  role_b: Role
+  champ_b_games: number
+  games: number
+  wins: number
+  blue_games: number
+  red_games: number
+  baseline_rate: number
+  delta_a: number
+  delta_b: number
+  synergy: number
+}
+
 export type Slice3Team = {
   id: string
   name: string
@@ -162,6 +182,8 @@ export type Slice3YearSlice = {
   baselines: Record<Side, { games: number; wins: number; p_base: number }>
   blindability: Slice3Blindability[]
   teams: Record<string, Slice3Team>
+  role_totals?: Partial<Record<Role, number>>
+  pair_stats?: Slice3PairStats[]
   response_patterns: Slice3ResponsePattern[]
   response_modes?: Slice3ResponseModes
 }
