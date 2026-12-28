@@ -1,14 +1,18 @@
 import { useMemo, useState } from 'react'
 import ChampionPortrait from './ChampionPortrait'
+import InfoTip from './InfoTip'
 import RoleIcon from './RoleIcon'
 import {
   deriveFearlessLocks,
   getComfortEliminations,
   getOpenHighPresencePool,
   getShrinkingComfortPools,
+  rankOpenHighPresencePool,
   seriesRoles,
   type SeriesGame,
 } from '../lib/seriesTradeoffs'
+import { hasCompleteFirstSelection, nextGameAfterResult, type FirstSelectionDraft } from '../lib/seriesWorkflow'
+import { getChampionPresence, type ChampionPresenceMap } from '../lib/presence'
 import type { Champion, Role, Team, YearSlice } from '../lib/sliceData'
 
 type SeriesTeam = { id: string; name: string; data?: Team; isMyTeam: boolean }
@@ -22,24 +26,53 @@ export default function SeriesView({
   games,
   teams,
   champions,
+  presence,
   yearSlice,
   showExplanations,
+  winnerLogged,
+  seriesComplete,
+  seriesWinnerName,
+  seriesCompleteScore,
+  firstSelection,
+  nextGameHasDraft,
   onSelectGame,
+  onContinueToPrep,
+  onStartNewSeries,
 }: {
   format: 1 | 3 | 5
   activeGame: number
   games: SeriesGame[]
   teams: [SeriesTeam, SeriesTeam]
   champions: Champion[]
+  presence?: ChampionPresenceMap
   yearSlice: YearSlice
   showExplanations: boolean
+  winnerLogged: boolean
+  seriesComplete: boolean
+  seriesWinnerName: string
+  seriesCompleteScore: string
+  firstSelection?: FirstSelectionDraft
+  nextGameHasDraft: boolean
   onSelectGame: (game: number) => void
+  onContinueToPrep: () => void
+  onStartNewSeries: () => void
 }) {
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('ALL')
   const [expandedRoles, setExpandedRoles] = useState<Record<Role, boolean>>({ TOP: false, JGL: false, MID: false, BOT: false, SUP: false })
+  const [poolSort, setPoolSort] = useState<'pick' | 'presence'>('presence')
   const locks = useMemo(() => deriveFearlessLocks(games, activeGame), [activeGame, games])
-  const openPool = useMemo(() => getOpenHighPresencePool(champions, locks, yearSlice), [champions, locks, yearSlice])
+  const openPool = useMemo(() => getOpenHighPresencePool(champions, locks, yearSlice, presence), [champions, locks, presence, yearSlice])
+  const rankedOpenPool = useMemo(() => rankOpenHighPresencePool(openPool, poolSort, roleFilter), [openPool, poolSort, roleFilter])
+  const incompleteBanGames = presence && champions.length ? getChampionPresence(presence, champions[0].key).incompleteBanGames : undefined
   const nextGame = activeGame < format ? activeGame + 1 : undefined
+  const advanceGame = nextGameAfterResult(format, activeGame, winnerLogged, seriesComplete)
+  const firstSelectionComplete = hasCompleteFirstSelection(firstSelection)
+  const canContinue = Boolean(advanceGame && firstSelectionComplete && !nextGameHasDraft)
+  const continuePrompt = !winnerLogged ? 'Record the game winner in 03 Brief before advancing.'
+    : !firstSelectionComplete ? 'Complete the First Selection side / order choice in 03 Brief.'
+      : nextGameHasDraft ? `Reset Game ${nextGame} before applying a new handoff.`
+        : advanceGame ? 'Continuing locks the previous game’s picks into Fearless.'
+          : 'No games remain in this series format.'
   const currentGameHasPicks = games.some((entry) => entry.game === activeGame && entry.picks.length > 0)
   const roleVisible = (role: Role) => roleFilter === 'ALL' || roleFilter === role
 
@@ -135,18 +168,49 @@ export default function SeriesView({
     <section className="series-section" aria-labelledby="series-open-title">
       <div className="series-section-heading"><div><span>03</span><h2 id="series-open-title">Still-Open High-Presence Pool</h2></div>
         {showExplanations && <p>{nextGame ? `Viable picks still available before Game ${nextGame}.` : 'The selected format has no next game; this is the remaining pool after the current cutoff.'}
-          {' '}Ranked by active-slice role pick share; picks only, bans excluded.</p>}</div>
-      {showExplanations && <p className="series-formula">Role pick share = champion role picks ÷ total picks assigned to that role in the active slice. Minimum sample: {yearSlice === 'all' ? '20' : '8'} role games; existing role-viability filter applied.</p>}
-      <div className="series-meta-groups">
+          {' '}Shows both role Pick Share and champion-level P+B Presence.</p>}</div>
+      <div className="series-open-tools">
+        {showExplanations && <p className="series-formula">Role Pick Share uses champion role picks ÷ total picks assigned to that role. All roles shows exact champion-level P+B; a selected role estimates P+B as raw champion P+B × that role’s games ÷ the champion’s games across all five roles.</p>}
+        <InfoTip metric="Shift" lines={[
+          'All roles shows exact, unadjusted champion-level P+B. For one role, estimated P+B = raw champion P+B × that champion’s games in the role ÷ the champion’s games across all five roles.',
+          'The role share proportionally allocates untagged bans; estimates across TOP, JGL, MID, BOT, and SUP preserve the raw champion P+B total. A champion with zero role games has a 0% share.',
+          `Incomplete ban games: 17 All / 5 in 2026; the active ${yearSlice === 'y2026' ? '2026' : 'All'} slice has ${incompleteBanGames ?? 'unavailable'}.`,
+        ]} details={[
+          'Raw P+B Presence = champion picks plus observed bans ÷ active-slice games. Role Pick Share remains role picks ÷ all picks assigned to that role.',
+          'Estimated role P+B = raw champion P+B × roleShare, where roleShare = champion role games ÷ sum of that champion’s games across TOP, JGL, MID, BOT, and SUP. This is equivalent to allocating untagged bans proportionally and conserves the raw total across all five roles.',
+          'All roles displays the exact unadjusted champion-level P+B value; estimated values appear only when one role is selected.',
+          `slice3.incomplete_ban_games: ${incompleteBanGames ?? 'unavailable'} active-slice games have incomplete ban records, so observed ban totals may be understated.`,
+        ]} />
+        <div className="prep-segmented series-meta-sort" role="group" aria-label="Sort open champion pool">
+          {[{ value: 'pick' as const, label: 'Pick Share' }, { value: 'presence' as const, label: 'P+B Presence' }].map(({ value, label }) => <button type="button" key={value}
+            aria-pressed={poolSort === value} className={poolSort === value ? 'is-selected' : ''}
+            onClick={() => setPoolSort(value)}>{label}</button>)}
+        </div>
+      </div>
+      <div className={`series-meta-groups ${roleFilter === 'ALL' ? '' : 'is-single-role'}`}>
         {seriesRoles.filter(roleVisible).map((role) => {
-          const rows = openPool.filter((entry) => entry.role === role)
+          const rows = rankedOpenPool.filter((entry) => entry.role === role)
           const expanded = expandedRoles[role]
           return <section className="series-meta-group" key={role}>
             <h3><RoleIcon role={role} />{role}</h3>
             {!rows.length ? <p className="series-empty">No picks clear the sample and viability floor.</p> : <>
               <div className="series-meta-list">{rows.slice(0, expanded ? rows.length : 8).map((row) => <div className="series-meta-row" key={row.championKey}>
                 <ChampionPortrait name={row.championName} championKey={row.championKey} className="series-portrait" />
-                <b>{row.championName}</b><span>{formatPercent(row.rolePickShare)}</span><small>{row.games} picks</small>
+                <div className="series-meta-copy">
+                  <b>{row.championName}</b>
+                    <div className={`series-meta-metrics ${roleFilter === 'ALL' ? '' : 'is-role-filtered'}`}>
+                    <span><small>Pick Share</small><strong>{formatPercent(row.rolePickShare)}</strong></span>
+                    {roleFilter === 'ALL' ? <span title={`Total P+B: ${row.championPresencePct === null ? 'unavailable' : `${row.championPresencePct.toFixed(1)}%`}`}>
+                      <small>P+B Presence</small><strong>{row.championPresencePct === null ? '—' : `${row.championPresencePct.toFixed(1)}%`}</strong>
+                    </span> : <>
+                      <span title={`Total P+B: ${row.championPresencePct === null ? 'unavailable' : `${row.championPresencePct.toFixed(1)}%`}`}>
+                        <small>Est. P+B</small><strong>~{row.estRolePbPct === null ? '—' : `${row.estRolePbPct.toFixed(1)}%`}</strong>
+                      </span>
+                      <span className="series-role-share-tag"><small>Role share</small><strong>{(row.roleShare * 100).toFixed(1)}% {roleFilter}</strong></span>
+                    </>}
+                  </div>
+                  <small>{row.games} role picks</small>
+                </div>
               </div>)}</div>
               {rows.length > 8 && <button className="series-expand-button" type="button" aria-expanded={expanded}
                 onClick={() => setExpandedRoles((current) => ({ ...current, [role]: !current[role] }))}>
@@ -184,5 +248,15 @@ export default function SeriesView({
       {!teams.some((team) => team.data) && <p className="series-empty">Select both teams in Prep to compare team comfort pools.</p>}
       {showExplanations && <p className="series-caption">Aggregates do not identify individual players; shrink alerts are team role-pool summaries.</p>}
     </section>
+
+    {seriesComplete ? <footer className="series-continue-footer" aria-label="Series complete">
+      <p role="status">Series Complete · {seriesWinnerName} wins {seriesCompleteScore}</p>
+      <button type="button" onClick={onStartNewSeries}>Start New Series</button>
+    </footer> : <footer className="series-continue-footer" aria-label="Continue series">
+      <p>{continuePrompt}</p>
+      {nextGame && <button type="button" disabled={!canContinue} onClick={onContinueToPrep}>
+        Continue to Game {nextGame} Prep →
+      </button>}
+    </footer>}
   </section>
 }

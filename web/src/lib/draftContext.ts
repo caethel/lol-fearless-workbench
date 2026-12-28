@@ -47,6 +47,9 @@ export const MIN_TEAM_ANCHOR_SHARE = 0.35
 export type DraftDuoPick = { side: Side; key: string; role?: Role }
 export type DraftDuoCategory = 'JGL+MID' | 'BOT+SUP'
 export type DraftDuoLabel = 'Breakup' | 'Steal' | 'Pairs' | 'Open duo'
+export const MIN_REPLY_N_ALL = 8
+export const MIN_REPLY_N_2026 = 4
+export const MIN_REPLY_LIFT = 0.05
 export type DraftDuoSuggestion = {
   key: string
   category: DraftDuoCategory
@@ -109,6 +112,10 @@ const duoRolePairs: Record<DraftDuoCategory, readonly [Role, Role]> = {
   'JGL+MID': ['JGL', 'MID'],
 }
 const duoCategoryPriority: DraftDuoCategory[] = ['BOT+SUP', 'JGL+MID']
+
+export function opponentOf(side: Side): Side {
+  return side === 'Blue' ? 'Red' : 'Blue'
+}
 
 function pairMapKey(category: DraftDuoCategory, keyA: string, keyB: string) {
   return `${category}:${keyA}:${keyB}`

@@ -136,7 +136,7 @@ try {
   assert.doesNotMatch(boardAllWithLulu.col2, /Bard[^<]*0–2|Nami[^<]*1–0|Alistar[^<]*(?:1\.3×|1\.89×)/)
 
   for (const [sliceName, board, expected] of [
-    ['All', boardAllOpen, 'League 28–31 · 8.6×'],
+    ['All', boardAllOpen, 'League 28–32 · 8.4×'],
     ['2026', board2026Open, 'League 26–31 · 5.2×'],
   ]) {
     const rows = board.adviceRows(board.col2)
@@ -227,9 +227,9 @@ try {
   assert.match(asheSeraphineRows[0], /<em>Open duo<\/em>/, 'Open duo badge is separate from the champion targets')
   assert.equal((asheSeraphineRows[0].match(/class="draft-role-icon /g) ?? []).length, 2,
     'each open-duo target shows its assigned role icon')
-  assert.match(asheSeraphineRows[0], /Team record \d+–\d+ · Team anchor share \d+\.\d% · League record \d+–\d+ · League lift 15\.73× · League anchor share \d+\.\d%/,
+  assert.match(asheSeraphineRows[0], /Team record \d+–\d+ · Team anchor share \d+\.\d% · League record \d+–\d+ · League lift 15\.22× · League anchor share \d+\.\d%/,
     'team record and league lift/share are separately scoped in the hover title')
-  assert.match(g2Col2, /Team \d+–\d+ · Lg 15\.7×/, 'team W–L is not presented as the scope of league lift')
+  assert.match(g2Col2, /Team \d+–\d+ · Lg 15\.2×/, 'team W–L is not presented as the scope of league lift')
   const rakanRow = [...g2Col3.matchAll(/<button[^>]*data-context-key="rakan"[^>]*>([\s\S]*?)<\/button>/g)][0]
   assert.ok(rakanRow, 'Cloud9 Rakan appears in safe openers')
   assert.match(rakanRow[0], /data-context-label="Team pool"/, 'Team marks pool membership only')

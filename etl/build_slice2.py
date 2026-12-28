@@ -70,6 +70,7 @@ ROLE_WEIGHT_VISION = 1.8
 ROLE_WEIGHT_CS = 1.0
 ROLE_WEIGHT_LANE = 1.8
 ROLE_WEIGHT_HARD_LANE_OVERRIDE = 5.0
+ROLE_WEIGHT_PLAYER_RUN = 10.0
 EXTREME_NON_TOP_CHAMPIONS = {"miss fortune", "ashe", "jinx"}
 MAP_DIAGONAL_SCALE = 15_000.0
 CAMP_EVENT_FRAGMENTS = (
@@ -929,7 +930,50 @@ def _infer_team_games(
                 delta_conf=margin,
                 players=players,
             ))
+    _correct_modal_roles(results)
     return results
+
+
+def _correct_modal_roles(inferences: list[TeamGameInference]) -> None:
+    """Re-solve using nearest sustained player-year role runs as soft priors."""
+    groups: dict[tuple[str, str], list[tuple[TeamGameInference, InferredPlayer]]] = defaultdict(list)
+    for inference in inferences:
+        for player in inference.players:
+            groups[(player.player_id, inference.game.year)].append((inference, player))
+
+    priors: dict[int, str] = {}
+    for appearances in groups.values():
+        appearances.sort(key=lambda item: (
+            item[0].date, item[0].game.series_id, item[0].game.session,
+            item[0].game.game_number, item[0].game.game_id, item[0].team_id,
+        ))
+        if len(appearances) < 5:
+            continue
+        runs: list[tuple[int, int, str]] = []
+        start = 0
+        for end in range(1, len(appearances) + 1):
+            if end == len(appearances) or appearances[end][1].role != appearances[start][1].role:
+                if end - start >= 5:
+                    runs.append((start, end - 1, appearances[start][1].role))
+                start = end
+        if not runs:
+            continue
+        for index, (_, player) in enumerate(appearances):
+            nearest = min(runs, key=lambda run: (max(run[0] - index, index - run[1], 0), run[0]))
+            priors[id(player)] = nearest[2]
+
+    for inference in inferences:
+        scores = []
+        for player in inference.players:
+            row = _player_role_scores(player)
+            prior = priors.get(id(player))
+            if prior is not None:
+                row[ROLES.index(prior)] += ROLE_WEIGHT_PLAYER_RUN
+            scores.append(row)
+        roles, _best, inference.delta_conf = solve_assignment(scores)
+        for player, role in zip(inference.players, roles):
+            player.role = role
+            player.role_confidence = _role_confidence_flag(player, role)
 
 
 def _empty_role_stats() -> dict[str, dict[str, int | float]]:
@@ -1059,6 +1103,8 @@ def _spotcheck_report(inferences: list[TeamGameInference],
         "",
         "Features shown are the exact inputs used for jungle, vision and early-position scoring. "
         "Champion tags are soft bonuses; extreme Miss Fortune, Ashe or Jinx TOP overrides receive a penalty and a role_confidence warning, but remain possible.",
+        "Roles are re-solved with a player-year prior from the nearest chronological same-role run "
+        "of at least five appearances; ties favor the earlier run. Δ_conf is the adjusted solver margin.",
     ]
     for title, entries in groups:
         lines.extend(("", f"## {title}", ""))

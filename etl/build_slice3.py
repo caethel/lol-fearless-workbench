@@ -565,7 +565,7 @@ def aggregate_year_slice(
     }
 
 
-def aggregate_slice3(game_records: list[dict[str, Any]]) -> dict[str, Any]:
+def aggregate_slice3(game_records: list[dict[str, Any]], role_provenance: str = "from_cache_unverified_roles") -> dict[str, Any]:
     """Build both supported temporal slices from normalized game records."""
     verified_patch, verified_duos = load_verified_duos()
     return {
@@ -574,7 +574,7 @@ def aggregate_slice3(game_records: list[dict[str, Any]]) -> dict[str, Any]:
             "downside_method": DOWNSIDE_METHOD,
             "verified_duos_patch": verified_patch,
             "pair_stats_source": "slice3_drafts.pkl",
-            "pair_stats_role_provenance": "from_cache_unverified_roles",
+            "pair_stats_role_provenance": role_provenance,
         },
         "all": aggregate_year_slice(game_records, verified_duos=verified_duos),
         "y2026": aggregate_year_slice(game_records, "2026", verified_duos),
@@ -683,7 +683,8 @@ def _write_draft_cache(fingerprint: str, game_records: list[dict[str, Any]]) -> 
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     temporary = CACHE_PATH.with_suffix(".tmp")
     with temporary.open("wb") as handle:
-        pickle.dump({"fingerprint": fingerprint, "games": game_records}, handle, protocol=pickle.HIGHEST_PROTOCOL)
+        pickle.dump({"fingerprint": fingerprint, "games": game_records,
+                     "role_provenance": "player_year_run_segmented_modal_roles"}, handle, protocol=pickle.HIGHEST_PROTOCOL)
     temporary.replace(CACHE_PATH)
 
 
@@ -725,7 +726,12 @@ def build_slice3(data_dir: Path = DATA_DIR, output_dir: Path = OUTPUT_DIR,
                 raise ValueError(f"Expected two team-game inferences per game; found {len(inferences)}")
             game_records = _records_from_scanned_data(games, session_data, inferences, teams)
             _write_draft_cache(fingerprint, game_records)
-    result = aggregate_slice3(game_records)
+    try:
+        with CACHE_PATH.open("rb") as handle:
+            role_provenance = pickle.load(handle).get("role_provenance", "from_cache_unverified_roles")
+    except (OSError, EOFError, ValueError, TypeError, AttributeError, pickle.UnpicklingError):
+        role_provenance = "from_cache_unverified_roles"
+    result = aggregate_slice3(game_records, role_provenance)
     if write:
         output_dir.mkdir(parents=True, exist_ok=True)
         payload = orjson.dumps(result, option=orjson.OPT_INDENT_2).decode("utf-8") if orjson else json.dumps(result, ensure_ascii=False, indent=2)

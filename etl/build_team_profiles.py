@@ -45,7 +45,7 @@ except ImportError:
     orjson = None
 
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 CACHE_PATH = Path(__file__).resolve().parent / ".cache" / "team_profiles_events.pkl"
 OUTPUT_PATH = OUTPUT_DIR / "team_profiles.json"
 CHECKPOINT_SECONDS = 15 * 60
@@ -265,7 +265,9 @@ def _scan_one_series(args: tuple[Any, ...]) -> list[dict[str, Any]]:
                         second = clock_seconds(game_state.get("clock"))
                         if second is None:
                             continue
-                        durations[game_key] = max(durations.get(game_key, 0.0), second)
+                        durations[game_key] = second
+                        if second > MAX_DURATION_SECONDS:
+                            continue
                         state_seconds[game_key] = second
                         event_games.append((game_key, game, second))
 

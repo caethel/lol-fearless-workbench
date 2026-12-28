@@ -1,5 +1,6 @@
 import type { Champion, Role, Team, YearSlice } from './sliceData'
 import { isViableRole } from './draftContext'
+import { getChampionPresence, type ChampionPresenceMap } from './presence'
 
 export const seriesRoles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
 export const MIN_GLOBAL_ROLE_PICKS: Record<YearSlice, number> = { all: 20, y2026: 8 }
@@ -31,7 +32,12 @@ export type MetaPoolPick = {
   games: number
   rolePickShare: number
   rolePickTotal: number
+  roleShare: number
+  estRolePbPct: number | null
+  championPresencePct: number | null
 }
+
+export type MetaPoolSort = 'pick' | 'presence'
 
 export type ComfortElimination = {
   championKey: string
@@ -54,6 +60,14 @@ export function normalizeChampionKey(value: string) {
   return value.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
+export function getRolePbEstimate(champion: Champion, role: Role, yearSlice: YearSlice, champPbPct: number | null) {
+  const roleGames = champion.roleSplits?.[yearSlice]?.[role].games ?? 0
+  const totalRoleGames = seriesRoles.reduce((total, roleName) =>
+    total + (champion.roleSplits?.[yearSlice]?.[roleName].games ?? 0), 0)
+  const roleShare = totalRoleGames ? roleGames / totalRoleGames : 0
+  return { roleShare, estRolePbPct: champPbPct === null ? null : champPbPct * roleShare }
+}
+
 export function deriveFearlessLocks(games: SeriesGame[], throughGame: number): FearlessLock[] {
   const seen = new Set<string>()
   const locks: FearlessLock[] = []
@@ -68,7 +82,7 @@ export function deriveFearlessLocks(games: SeriesGame[], throughGame: number): F
 }
 
 export function getOpenHighPresencePool(
-  champions: Champion[], locks: FearlessLock[], yearSlice: YearSlice,
+  champions: Champion[], locks: FearlessLock[], yearSlice: YearSlice, presence?: ChampionPresenceMap,
 ): MetaPoolPick[] {
   const locked = new Set(locks.map((lock) => lock.normalizedKey))
   return seriesRoles.flatMap((role) => {
@@ -79,11 +93,23 @@ export function getOpenHighPresencePool(
       const games = champion.roleSplits?.[yearSlice]?.[role].games ?? 0
       if (games < MIN_GLOBAL_ROLE_PICKS[yearSlice] || !isViableRole(champion, role, yearSlice)
         || locked.has(normalizeChampionKey(champion.key))) return []
+      const championPresencePct = presence ? getChampionPresence(presence, champion.key).presencePct : null
+      const { roleShare, estRolePbPct } = getRolePbEstimate(champion, role, yearSlice, championPresencePct)
       return [{ championKey: champion.key, championName: champion.name, role, games,
-        rolePickShare: games / rolePickTotal, rolePickTotal }]
+        rolePickShare: games / rolePickTotal, rolePickTotal, roleShare, estRolePbPct, championPresencePct }]
     }).sort((left, right) => right.rolePickShare - left.rolePickShare
       || right.games - left.games || left.championName.localeCompare(right.championName))
   })
+}
+
+export function rankOpenHighPresencePool(pool: MetaPoolPick[], sort: MetaPoolSort, roleFilter: Role | 'ALL' = 'ALL') {
+  return [...pool].sort((left, right) => seriesRoles.indexOf(left.role) - seriesRoles.indexOf(right.role)
+    || (sort === 'presence'
+      ? ((roleFilter === 'ALL' ? right.championPresencePct : right.estRolePbPct) ?? -1)
+        - ((roleFilter === 'ALL' ? left.championPresencePct : left.estRolePbPct) ?? -1)
+      : right.rolePickShare - left.rolePickShare)
+    || right.rolePickShare - left.rolePickShare || right.games - left.games
+    || left.championName.localeCompare(right.championName))
 }
 
 export function getComfortEliminations(

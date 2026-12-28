@@ -10,6 +10,8 @@ from etl.build_slice1 import CompletedGame
 from etl.build_slice2 import (
     ROLES,
     InferredPlayer,
+    TeamGameInference,
+    _correct_modal_roles,
     _scan_feeds,
     _orientation,
     _player_role_scores,
@@ -20,6 +22,66 @@ from etl.build_slice2 import (
     position_weight_for_date,
     solve_assignment,
 )
+
+
+def _inference(index, roles, players=("1", "2", "3", "4", "5"), year="2025", team="a"):
+    game = CompletedGame(str(index), 1, str(index), 1, year, team, team, "Blue",
+                         "opponent", "opponent", "Red", team)
+    return TeamGameInference(game, f"{year}-01-{index:02d}", team, team, "Blue", 1.0, [
+        InferredPlayer(player, player, player, [role], role=role)
+        for player, role in zip(players, roles)
+    ])
+
+
+def test_player_year_runs_smooth_noise_across_sub_and_preserve_switch():
+    swapped = ("MID", "JGL", "TOP", "BOT", "SUP")
+    roles = [ROLES] * 5 + [swapped] + [ROLES] * 2 + [swapped] * 5
+    games = [_inference(i, role, players=("1", "2", "3", "4", "6") if i == 4
+                        else ("1", "2", "3", "4", "5"))
+             for i, role in enumerate(roles, 1)]
+    _correct_modal_roles(list(reversed(games)))
+    assert tuple(p.role for p in games[5].players) == ROLES
+    assert all(tuple(p.role for p in game.players) == swapped for game in games[8:])
+    assert all(set(p.role for p in game.players) == set(ROLES) for game in games)
+    scores = [_player_role_scores(player) for player in games[5].players]
+    for row, role in zip(scores, ROLES):
+        row[ROLES.index(role)] += 10.0
+    expected_roles, _, expected_margin = solve_assignment(scores)
+    assert tuple(p.role for p in games[5].players) == expected_roles
+    assert games[5].delta_conf == pytest.approx(expected_margin)
+
+
+def test_player_year_low_sample_and_no_sustained_run_have_no_prior():
+    swapped = ("MID", "JGL", "TOP", "BOT", "SUP")
+    games = [_inference(i, ROLES if i % 2 else swapped) for i in range(1, 7)]
+    short = [_inference(i, swapped, year="2026") for i in range(1, 5)]
+    _correct_modal_roles(games + short)
+    assert [tuple(p.role for p in game.players) for game in games] == [
+        ROLES if i % 2 else swapped for i in range(1, 7)]
+    assert all(tuple(p.role for p in game.players) == swapped for game in short)
+
+
+def test_conflicting_player_priors_are_resolved_by_solver():
+    games = [_inference(i, ROLES) for i in range(1, 6)]
+    games += [_inference(i, ("TOP", "JGL", "MID", "BOT", "SUP"),
+                         players=("6", "2", "3", "4", "5")) for i in range(6, 11)]
+    conflict = _inference(11, ROLES, players=("1", "2", "3", "4", "6"))
+    games.append(conflict)
+    _correct_modal_roles(games)
+    assert set(p.role for p in conflict.players) == set(ROLES)
+    assert conflict.players[0].role == "TOP"
+    assert conflict.players[4].role == "SUP"
+    assert conflict.delta_conf >= 0
+
+
+def test_noise_uses_nearest_run_with_earlier_tie_break():
+    swapped = ("MID", "JGL", "TOP", "BOT", "SUP")
+    roles = [ROLES] * 5 + [swapped, swapped, ROLES] + [swapped] * 5
+    games = [_inference(i, role) for i, role in enumerate(roles, 1)]
+    _correct_modal_roles(games)
+    assert tuple(p.role for p in games[5].players) == ROLES
+    assert tuple(p.role for p in games[6].players) == ROLES
+    assert tuple(p.role for p in games[7].players) == swapped
 
 
 def test_exact_solver_matches_brute_force_and_assigns_each_role_once():

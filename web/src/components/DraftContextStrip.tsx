@@ -2,8 +2,8 @@ import { useMemo, type ReactNode } from 'react'
 import ChampionPortrait from './ChampionPortrait'
 import InfoTip from './InfoTip'
 import RoleIcon from './RoleIcon'
-import { getDraftDuoSuggestions, isHoldingRolePhase, isPickableInRole, isViableRole, likelyPickRoles, rolePoolPresence } from '../lib/draftContext'
-import { hasTeamRoleGames, isAvailableForDraft, meetsRoleFloor } from '../lib/eligibility'
+import { getDraftDuoSuggestions, isHoldingRolePhase, isPickableInRole, isViableRole, likelyPickRoles, MIN_REPLY_LIFT, MIN_REPLY_N_2026, MIN_REPLY_N_ALL, rolePoolPresence } from '../lib/draftContext'
+import { COMFORT_LOW_N_FLOORS, COMFORT_REGULAR_FLOORS, hasTeamRoleGames, isAvailableForDraft, meetsRoleFloor } from '../lib/eligibility'
 import { normalizeChampionName } from '../lib/teamProfiles'
 import { rankSafeOpenersByRole } from '../lib/blindRanking'
 import type { Champion, Role, RolePoolChampion, Side, Slice3ResponsePattern, Slice3YearSlice, Team, YearSlice } from '../lib/sliceData'
@@ -34,9 +34,6 @@ type DraftContextStripProps = {
 type ContextPick = { champion: Champion; role: Role; rate: number; games: number; denominator: number }
 
 const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
-const MIN_REPLY_N_ALL = 8
-const MIN_REPLY_N_2026 = 4
-const MIN_REPLY_LIFT = 0.05
 const priorityTipLines = [
   'Protect the enemy roles with the fewest viable choices, or prioritize your next open role.',
   'Comfort uses team role share; thin pools are surfaced before broad role options.',
@@ -473,8 +470,6 @@ export default function DraftContextStrip({ champions, blueTeam, redTeam, slice3
     priorityGlobalPickNumber ?? priorityLocalPickNumber, phase === 'BP2')
   for (const group of priorityGroups) for (const entry of group.candidates) claimed.add(canonicalKey(entry.champion.key))
 
-  const comfortFloors = { all: 6, y2026: 3 }
-  const comfortLowFloors = { all: 3, y2026: 2 }
   const enemyComfort = phase === 'PICK' ? [] : Array.from(enemyOpenRoles).flatMap((role) => {
     const pool = enemyPools[role]
     const denominator = rolePoolTotal(pool)
@@ -485,8 +480,8 @@ export default function DraftContextStrip({ champions, blueTeam, redTeam, slice3
         || !canSuggestInRole(key, role, actingEnemySide)) return []
       return [{ champion, role, rate, games: stats.games, denominator }]
     }).sort((left, right) => right.rate - left.rate || right.games - left.games)
-    const regular = entries.filter((entry) => meetsRoleFloor(entry.games, yearSlice, comfortFloors))
-    const selected = regular.length ? regular : entries.filter((entry) => meetsRoleFloor(entry.games, yearSlice, comfortLowFloors))
+    const regular = entries.filter((entry) => meetsRoleFloor(entry.games, yearSlice, COMFORT_REGULAR_FLOORS))
+    const selected = regular.length ? regular : entries.filter((entry) => meetsRoleFloor(entry.games, yearSlice, COMFORT_LOW_N_FLOORS))
       .map((entry) => ({ ...entry, lowN: true }))
     return selected
   }).sort((left, right) => right.rate - left.rate || right.games - left.games || roles.indexOf(left.role) - roles.indexOf(right.role))

@@ -8,9 +8,10 @@ import './overhaul.css'
 import ChampionPortrait from './components/ChampionPortrait'
 import Slice3Analytics, { type Slice3PickChoice } from './components/Slice3Analytics'
 import LiveContextStrip from './components/LiveContextStrip'
-import PrepView from './components/PrepView'
+import PrepView, { type MatchSetupConfig } from './components/PrepView'
 import FearlessStrip from './components/FearlessStrip'
 import RoleIcon from './components/RoleIcon'
+import DraftLensBar, { DraftLensStatus } from './components/DraftLensBar'
 import BriefView from './components/BriefView'
 import SeriesView from './components/SeriesView'
 import { getFightTagPresentation, LiveTeamBalance } from './components/PassBInsights'
@@ -20,7 +21,11 @@ import { damageTypeForChampion, type DamageType } from './lib/damageType'
 import { getTeamFightProfile, loadTeamProfiles, type TeamProfiles } from './lib/teamProfiles'
 import { loadObjectivePriority, type ObjectivePriorityData } from './lib/objectivePriority'
 import { hasLaterGameProgress, keepThroughGame } from './lib/seriesProgress'
-import { isAvailableForDraft } from './lib/eligibility'
+import { nextGameAfterResult, recordGameWinner, resolveFirstSelection, type FirstSelectionDraft } from './lib/seriesWorkflow'
+import { isAvailableForDraft, isViableRole } from './lib/eligibility'
+import { buildDraftLensPairCards, evaluateDraftLens, getDraftLensResetKey, matchesDraftLensFilter, resolveDraftLens,
+  type DraftLensId, type DraftLensItem, type DraftLensPairCard, type DraftLensPhase } from './lib/draftLenses'
+import { buildChampionPresence } from './lib/presence'
 import {
   parseSliceData,
   type Champion,
@@ -37,6 +42,13 @@ const explanationsStorageKey = 'fearless.showExplanations'
 
 type SeriesFormat = 1 | 3 | 5
 
+const defaultMatchSetupSelection: MatchSetupConfig['selection'] = {
+  holderTeam: 'my',
+  choiceType: 'side',
+  holderChoice: 'Blue',
+  opponentChoice: 'First',
+}
+
 const sides = ['Blue', 'Red'] as const
 const roleFilters = ['ALL', 'TOP', 'JGL', 'MID', 'BOT', 'SUP'] as const
 type RoleFilter = (typeof roleFilters)[number]
@@ -45,6 +57,7 @@ const yearOptions: { key: YearSlice; label: string }[] = [
   { key: 'y2026', label: '2026 Only' },
   { key: 'all', label: 'All (25–26)' },
 ]
+const draftLensIds: DraftLensId[] = ['meta_pb', 'our_comfort', 'enemy_comfort', 'synergy', 'replies']
 type ResponseMode = 'this_role_only' | 'all_replies'
 
 type DraftAction = {
@@ -170,11 +183,31 @@ function championPickerUsage(champion: Champion, yearSlice: YearSlice, role: Rol
   return { games: champion.picksByYear['2026'], wins: null }
 }
 
+function draftLensTile(item: DraftLensItem | undefined, lens: DraftLensId | null) {
+  if (!item || !lens) return undefined
+  if (lens === 'our_comfort' || lens === 'enemy_comfort') {
+    const tags = [item.sharedWithEnemy ? 'Shared' : '', item.banLiftPp ? `+${item.banLiftPp.toFixed(1)}pp ban` : '', item.lowN ? 'Low n' : '']
+      .filter(Boolean)
+    return { line: `${item.games}g · ${item.wins}–${item.games - item.wins} · ${Math.round(item.wr * 100)}%`, tags, title: item.title }
+  }
+  if (lens === 'synergy') {
+    const relation = item.label === 'Pairs' || item.label === 'Open duo' ? 'w/' : 'vs'
+    const pairCue = item.partnerName ? `${item.label} ${relation} ${item.partnerName}` : item.label ?? 'Pair'
+    return { line: `${item.wins}–${item.games - item.wins} · ${item.lift?.toFixed(1) ?? '—'}×`, tags: [pairCue], title: item.title }
+  }
+  if (lens === 'replies') {
+    return { line: `${item.games}/${item.denominator ?? '—'} · +${((item.lift ?? 0) * 100).toFixed(0)}pp`, tags: [], title: item.title }
+  }
+  return { line: `P+B ${item.presence?.presencePct.toFixed(1) ?? '0.0'}% · ${item.presence?.picks ?? 0}p/${item.presence?.bans ?? 0}b`, tags: [], title: item.title }
+}
+
 const ChampionPickerRow = memo(function ChampionPickerRow({
   champion,
   usage,
   lockedGame,
   currentAction,
+  lensInfo,
+  preferredRole,
   isDisabled,
   onPick,
   onHover,
@@ -183,20 +216,25 @@ const ChampionPickerRow = memo(function ChampionPickerRow({
   usage: ReturnType<typeof championPickerUsage>
   lockedGame?: number
   currentAction?: DraftAction
+  lensInfo?: ReturnType<typeof draftLensTile>
+  preferredRole?: Role
   isDisabled: boolean
-  onPick: (champion: Champion) => void
+  onPick: (champion: Champion, preferredRole?: Role) => void
   onHover: (champion: { key: string; name: string } | null) => void
 }) {
+  const unavailable = lockedGame !== undefined || currentAction !== undefined
   return (
     <button type="button" disabled={isDisabled}
       className={`champion-option ${lockedGame !== undefined ? 'is-fearless-locked' : ''} ${currentAction?.action === 'pick' ? `is-picked-${currentAction.side.toLowerCase()}` : ''} ${currentAction?.action === 'ban' ? 'is-banned' : ''}`}
-      onClick={() => onPick(champion)} onMouseEnter={() => onHover({ key: champion.key, name: champion.name })}
+      onClick={() => onPick(champion, preferredRole)} onMouseEnter={() => onHover({ key: champion.key, name: champion.name })}
       onMouseLeave={() => onHover(null)} onFocus={() => onHover({ key: champion.key, name: champion.name })}
       onBlur={() => onHover(null)} aria-label={`${champion.name}, ${usage.games} games${lockedGame !== undefined ? `, locked from G${lockedGame}` : ''}`}>
-      <span className="champion-option-main"><span className="picker-portrait-wrap"><ChampionPortrait name={champion.name} championKey={champion.key} className="picker-champion-portrait" />
-        {currentAction?.action === 'ban' && <span className="picker-ban-slash" aria-hidden="true" />}</span>
+      <span className="champion-option-main"><span className="picker-portrait-wrap"><ChampionPortrait name={champion.name} championKey={champion.key}
+        className={`picker-champion-portrait ${unavailable ? 'portrait-unavailable-slash' : ''}`} />
+        </span>
         <span className="champion-name-status"><strong>{champion.name}</strong>
-          <span className="champion-usage">{usage.games}g · {usage.wins === null ? 'W–L —' : `${usage.wins}–${usage.games - usage.wins}`}</span>
+          <span className="champion-usage" title={lensInfo?.title}>{lensInfo?.line ?? `${usage.games}g · ${usage.wins === null ? 'W–L —' : `${usage.wins}–${usage.games - usage.wins}`}`}</span>
+          {lensInfo?.tags.length ? <span className="champion-lens-tags">{lensInfo.tags.map((tag) => <small key={tag}>{tag}</small>)}</span> : null}
           <span className="champion-status-tags">
           {currentAction?.action === 'pick' && <small className={`champion-status status-picked-${currentAction.side.toLowerCase()}`}>PICKED · {currentAction.side.toUpperCase()}</small>}
           {currentAction?.action === 'ban' && <small className="champion-status status-banned">BANNED</small>}
@@ -207,6 +245,43 @@ const ChampionPickerRow = memo(function ChampionPickerRow({
     </button>
   )
 })
+
+function DraftLensPairCardView({ card, onSelect, onHover }: {
+  card: DraftLensPairCard
+  onSelect: (key: string, role: Role) => void
+  onHover: (champion: { key: string; name: string } | null) => void
+}) {
+  const record = `${card.wins}–${card.games - card.wins}`
+  const lift = card.liftUnit === 'pp' ? `+${((card.lift ?? 0) * 100).toFixed(0)}pp`
+    : `${card.lift?.toFixed(1) ?? '—'}×`
+  const source = card.source === 'team' ? 'Team' : 'League'
+  if (card.kind === 'open_duo' && card.pair) {
+    return <article className="duo-open-card" title={card.title}>
+      <div className="duo-open-pair-buttons">
+        {card.pair.map((champion) => <button type="button" key={`${champion.key}:${champion.role}`}
+          aria-label={`Select ${champion.name} as ${champion.role}`} onClick={() => onSelect(champion.key, champion.role)}
+          onMouseEnter={() => onHover({ key: champion.key, name: champion.name })} onMouseLeave={() => onHover(null)}>
+          <ChampionPortrait name={champion.name} championKey={champion.key} className="duo-card-portrait" />
+          <strong>{champion.name}</strong>
+        </button>)}
+      </div>
+      <div className="duo-open-card-footer"><b>{card.category?.replace('+', ' + ') ?? 'Duo'}</b><span>{record} · {lift} · {source}</span></div>
+    </article>
+  }
+  if (!card.target || !card.anchor) return null
+  const reason = card.kind === 'breakup' ? `Deny ${card.anchor.name}'s partner`
+    : card.kind === 'match_ban' ? `Match ${card.anchor.name} ban`
+      : card.kind === 'pairs' ? `Pairs w/ ${card.anchor.name}` : `Steal from ${card.anchor.name}`
+  return <article className="duo-live-card" title={card.title}>
+    <button type="button" className="duo-live-target" aria-label={`Select ${card.target.name} as ${card.target.role}`}
+      onClick={() => onSelect(card.target!.key, card.target!.role)}
+      onMouseEnter={() => onHover({ key: card.target!.key, name: card.target!.name })} onMouseLeave={() => onHover(null)}>
+      <ChampionPortrait name={card.target.name} championKey={card.target.key} className="duo-card-portrait" />
+      <strong>{card.target.name}</strong>
+    </button>
+    <div className="duo-live-context"><span>{reason}</span><small>{source} · {record} · {lift}</small></div>
+  </article>
+}
 
 function responseRotationForPick(position: number) {
   if (position === 1) return 'P1'
@@ -234,24 +309,24 @@ function App() {
     }
   })
   const [format, setFormat] = useState<SeriesFormat>(3)
-  const [formatSelected, setFormatSelected] = useState(false)
   const [activeGame, setActiveGame] = useState(1)
   const [firstPickingSides, setFirstPickingSides] = useState<Record<number, Side>>({})
   const [gameSideSwaps, setGameSideSwaps] = useState<Record<number, boolean>>({})
   const [responseMode, setResponseMode] = useState<ResponseMode>('this_role_only')
   const [activeRole, setActiveRole] = useState<RoleFilter>('ALL')
+  const [lensSelection, setLensSelection] = useState<{ lens: DraftLensId; resetKey: string }>({ lens: 'meta_pb', resetKey: '' })
   const [yearSlice, setYearSlice] = useState<YearSlice>('all')
   const [search, setSearch] = useState('')
   const [hideUnavailable, setHideUnavailable] = useState(true)
   const [teamAId, setTeamAId] = useState('')
   const [teamBId, setTeamBId] = useState('')
+  const [matchSetupOpen, setMatchSetupOpen] = useState(true)
+  const [gameOneSelection, setGameOneSelection] = useState(defaultMatchSetupSelection)
   const [drafts, setDrafts] = useState<Record<number, DraftAction[]>>({})
   const [gameWinners, setGameWinners] = useState<Record<number, string>>({})
   const [gameNotes, setGameNotes] = useState<Record<number, string>>({})
-  const [selectionHolder, setSelectionHolder] = useState<'A' | 'B' | ''>('')
-  const [selectionSide, setSelectionSide] = useState<Side | ''>('')
-  const [selectionOrder, setSelectionOrder] = useState<'First' | 'Second' | ''>('')
-  const [myTeamSlot, setMyTeamSlot] = useState<'A' | 'B'>('A')
+  const [gameFirstSelections, setGameFirstSelections] = useState<Record<number, FirstSelectionDraft>>({})
+  const [myTeamSlot] = useState<'A' | 'B'>('A')
   const [data, setData] = useState<SliceData | null>(null)
   const [teamProfiles, setTeamProfiles] = useState<TeamProfiles | null>(null)
   const [objectivePriority, setObjectivePriority] = useState<ObjectivePriorityData | null>(null)
@@ -385,6 +460,7 @@ function App() {
       const bundleData = parseSliceData(champions, teams, meta, objectives, slice3)
       const hasSeriesProgress = Object.values(drafts).some((actions) => actions.length > 0)
         || Object.keys(gameWinners).length > 0
+        || Object.keys(gameFirstSelections).length > 0
       if (hasSeriesProgress && !window.confirm('Loading this data bundle will clear the current draft and series score. Continue?')) {
         return
       }
@@ -396,16 +472,16 @@ function App() {
       setTeamAId('')
       setTeamBId('')
       setFormat(3)
-      setFormatSelected(false)
       setActiveGame(1)
+      setActiveLens(null)
       setFirstPickingSides({})
       setGameSideSwaps({})
       setDrafts({})
       setGameWinners({})
       setGameNotes({})
-      setSelectionHolder('')
-      setSelectionSide('')
-      setSelectionOrder('')
+      setGameFirstSelections({})
+      setGameOneSelection(defaultMatchSetupSelection)
+      setMatchSetupOpen(true)
       setActiveRole('ALL')
       setSearch('')
     } catch (error) {
@@ -448,6 +524,8 @@ function App() {
   const currentDraft = drafts[activeGame] ?? emptyDraftActions
   const draftSlots = useMemo(() => makeDraftSlots(firstPickingSide), [firstPickingSide])
   const nextSlot = draftSlots[currentDraft.length]
+  const draftComplete = currentDraft.filter((action) => action.action === 'pick').length === 10
+    && currentDraft.filter((action) => action.action === 'ban').length === 10
   const draftDisplaySlots = useMemo(() => draftSlots.map((slot, index) => ({
     ...slot,
     index,
@@ -459,6 +537,18 @@ function App() {
       .filter((candidate) => candidate.action === slot.action && candidate.side === slot.side).length,
   })), [draftSlots])
   const pickDisplaySlots = useMemo(() => draftDisplaySlots.filter((slot) => slot.action === 'pick'), [draftDisplaySlots])
+  const activeDisplaySlot = draftDisplaySlots[currentDraft.length]
+  const draftLensResetKey = getDraftLensResetKey(activeGame, currentDraft.length, {
+    phase: activeDisplaySlot?.action,
+    action: activeDisplaySlot?.action,
+    side: activeDisplaySlot?.side,
+    actionNumber: activeDisplaySlot?.turnNumber,
+  })
+  const activeLens = resolveDraftLens(lensSelection, draftLensResetKey)
+  const setActiveLens = (next: DraftLensId | null | ((current: DraftLensId | null) => DraftLensId | null)) => {
+    const selected = typeof next === 'function' ? next(activeLens) : next
+    setLensSelection({ lens: selected ?? 'meta_pb', resetKey: draftLensResetKey })
+  }
   const lockedChampionKeys = useMemo(() => new Set(
     Object.entries(drafts)
       .filter(([game]) => Number(game) < activeGame)
@@ -519,21 +609,70 @@ function App() {
     }),
   ], [activeGame, champions, currentDraft, lockedChampionDetails, drafts, pickDisplaySlots, yearSlice])
   const exactChampionSearch = search.trim().toLowerCase()
-  const filteredChampions = useMemo(() => champions
-    .filter((champion) => activeRole === 'ALL'
-      || champion.name.toLowerCase() === exactChampionSearch
-      || (champion.roleSplits
-        ? champion.roleSplits[yearSlice][activeRole].games > 0
-        : champion.allowedRoles.includes(activeRole)))
+  const exactChampionMatch = champions.find((champion) => champion.name.toLowerCase() === exactChampionSearch)
+  const draftLensPhase: DraftLensPhase = nextSlot?.phase.includes('BAN PHASE 1') ? 'BP1'
+    : nextSlot?.phase.includes('BAN PHASE 2') ? 'BP2' : 'PICK'
+  const draftLensPresence = useMemo(() => data?.slice3 ? buildChampionPresence(champions, data.slice3) : undefined,
+    [champions, data])
+  const draftLensDraft = useMemo(() => currentDraft.map((action) => ({
+    championKey: action.championKey,
+    championName: action.championName,
+    side: action.side,
+    action: action.action,
+    role: action.action === 'pick' ? resolvedPickRole(action, champions, yearSlice) : undefined,
+  })), [champions, currentDraft, yearSlice])
+  const draftLensResults = useMemo(() => Object.fromEntries(draftLensIds.map((lensId) => [lensId, evaluateDraftLens({
+    lensId,
+    champions,
+    teams: { Blue: teamForSide('Blue'), Red: teamForSide('Red') },
+    slice3: data?.slice3,
+    presence: draftLensPresence,
+    yearSlice,
+    actingSide: nextSlot?.side ?? firstPickingSide,
+    action: nextSlot?.action ?? 'pick',
+    phase: draftLensPhase,
+    draft: draftLensDraft,
+    lockedChampionKeys,
+  })])) as Record<DraftLensId, ReturnType<typeof evaluateDraftLens>>,
+  [champions, data, draftLensDraft, draftLensPhase, draftLensPresence, firstPickingSide,
+    lockedChampionKeys, nextSlot?.action, nextSlot?.side, teamForSide, yearSlice])
+  const effectiveLens = draftComplete ? null : activeLens
+  const selectedLens = resolveDraftLens(lensSelection, draftLensResetKey)
+  const lens = draftComplete ? null : selectedLens
+  const lensRank = new Map<string, number>()
+  if (lens && !exactChampionMatch) draftLensResults[lens].items.forEach((item, index) => {
+    if ((activeRole === 'ALL' || item.role === activeRole) && !lensRank.has(item.championKey)) {
+      lensRank.set(item.championKey, index)
+    }
+  })
+  const filteredChampions = champions.filter((champion) => {
+      const exactName = champion.name.toLowerCase() === exactChampionSearch
+      const roleMatches = activeRole === 'ALL' || exactName || (champion.roleSplits
+        ? isViableRole({
+          roleGames: Object.fromEntries(roles.map((role) => [role, champion.roleSplits?.[yearSlice]?.[role].games ?? 0])),
+          totalChampGames: roles.reduce((total, role) => total + (champion.roleSplits?.[yearSlice]?.[role].games ?? 0), 0),
+          slice: yearSlice,
+          role: activeRole,
+        })
+        : champion.allowedRoles.includes(activeRole))
+      const lensMatches = matchesDraftLensFilter(lens ? draftLensResults[lens].items : [],
+        champion, activeRole, exactChampionSearch, Boolean(lens))
+      return roleMatches && lensMatches
+    })
     .filter((champion) => champion.name.toLowerCase().includes(exactChampionSearch))
-    .sort((left, right) => championPickerUsage(right, yearSlice, activeRole).games
-      - championPickerUsage(left, yearSlice, activeRole).games || left.name.localeCompare(right.name)),
-  [activeRole, champions, exactChampionSearch, yearSlice])
+    .sort((left, right) => {
+      if (lens && !exactChampionMatch) {
+        return (lensRank.get(left.key) ?? Number.MAX_SAFE_INTEGER)
+          - (lensRank.get(right.key) ?? Number.MAX_SAFE_INTEGER) || left.name.localeCompare(right.name)
+      }
+      return championPickerUsage(right, yearSlice, activeRole).games
+        - championPickerUsage(left, yearSlice, activeRole).games || left.name.localeCompare(right.name)
+    })
   const visibleChampions = useMemo(() => filteredChampions.filter((champion) => {
     if (!hideUnavailable) return true
     const unavailable = !championAvailable(champion.key)
-    return !unavailable || champion.name.toLowerCase() === exactChampionSearch
-  }), [championAvailable, exactChampionSearch, filteredChampions, hideUnavailable])
+    return !unavailable || champion.name.toLowerCase() === search.trim().toLowerCase()
+  }), [championAvailable, filteredChampions, hideUnavailable, search])
   const currentDraftByChampion = useMemo(() => new Map(currentDraft.map((action) => [action.championKey, action])), [currentDraft])
   const pickerUsageByKey = useMemo(() => new Map(visibleChampions.map((champion) => [
     champion.key, championPickerUsage(champion, yearSlice, activeRole),
@@ -557,6 +696,9 @@ function App() {
     gameWinners[game] && gameWinners[game] === teamIdentityForSide(side, game))
   const winsNeeded = Math.ceil(format / 2)
   const seriesComplete = teamAScore >= winsNeeded || teamBScore >= winsNeeded
+  const seriesWinnerIdentity = teamAScore >= winsNeeded ? teamAIdentity : teamBScore >= winsNeeded ? teamBIdentity : undefined
+  const seriesWinnerName = seriesWinnerIdentity === teamAIdentity ? teamA?.name ?? 'Team A' : seriesWinnerIdentity ? teamB?.name ?? 'Team B' : ''
+  const seriesCompleteScore = teamAScore >= teamBScore ? `${teamAScore}–${teamBScore}` : `${teamBScore}–${teamAScore}`
   const eliminationGame = !seriesComplete
     && (teamAScore === winsNeeded - 1 || teamBScore === winsNeeded - 1)
   const filledRolesForActiveSide = useMemo(() => new Set(currentDraft
@@ -565,7 +707,6 @@ function App() {
     .filter((role): role is Role => role !== undefined)), [champions, currentDraft, nextSlot?.side, yearSlice])
   const pickedChampionKeys = useMemo(() => new Set(currentDraft.filter((action) => action.action === 'pick').map((action) => action.championKey)), [currentDraft])
   const bannedChampionKeys = useMemo(() => new Set(currentDraft.filter((action) => action.action === 'ban').map((action) => action.championKey)), [currentDraft])
-  const draftComplete = pickedChampionKeys.size === 10 && bannedChampionKeys.size === 10
   const hoveredBalanceChampion = hoveredChampion
     ? champions.find((champion) => champion.key === hoveredChampion.key)
     : undefined
@@ -592,12 +733,16 @@ function App() {
   }, [championAvailable])
 
   function chooseFormat(nextFormat: SeriesFormat) {
+    setActiveLens(null)
     setFormat(nextFormat)
     setActiveGame((game) => Math.min(game, nextFormat))
     setDrafts((current) => Object.fromEntries(
       Object.entries(current).filter(([game]) => Number(game) <= nextFormat),
     ))
     setGameWinners((current) => Object.fromEntries(
+      Object.entries(current).filter(([game]) => Number(game) <= nextFormat),
+    ))
+    setGameFirstSelections((current) => Object.fromEntries(
       Object.entries(current).filter(([game]) => Number(game) <= nextFormat),
     ))
     setFirstPickingSides((current) => Object.fromEntries(
@@ -608,56 +753,35 @@ function App() {
     ))
   }
 
-  function chooseFirstSide(side: Side) {
-    setFirstPickingSides((current) => ({ ...current, [activeGame]: side }))
-    if (activeGame === 1 && selectionSide) setSelectionOrder(side === selectionSide ? 'First' : 'Second')
-  }
-
   function toggleGameSides() {
     if (currentDraft.length) return
-    setGameSideSwaps((current) => ({ ...current, [activeGame]: !current[activeGame] }))
-    if (activeGame === 1 && selectionSide) {
-      const nextSide = selectionSide === 'Blue' ? 'Red' : 'Blue'
-      setSelectionSide(nextSide)
-      if (selectionOrder) setFirstPickingSides((current) => ({ ...current, 1: selectionOrder === 'First' ? nextSide : selectionSide }))
-    }
+    const previousSwap = gameSideSwaps[activeGame] ?? false
+    const nextSwap = !previousSwap
+    const firstPickerIsTeamA = ((firstPickingSides[activeGame] ?? 'Blue') === 'Blue') !== previousSwap
+    setGameSideSwaps((current) => ({ ...current, [activeGame]: nextSwap }))
+    setFirstPickingSides((current) => ({
+      ...current,
+      [activeGame]: firstPickerIsTeamA !== nextSwap ? 'Blue' : 'Red',
+    }))
   }
 
-  function swapSides() {
-    if ((drafts[1] ?? []).length) return
-    setGameSideSwaps((current) => ({ ...current, 1: !current[1] }))
-    if (selectionSide) {
-      const nextSide = selectionSide === 'Blue' ? 'Red' : 'Blue'
-      setSelectionSide(nextSide)
-      if (selectionOrder) setFirstPickingSides((current) => ({ ...current, 1: selectionOrder === 'First' ? nextSide : selectionSide }))
-    }
-  }
-
-  function choosePrepFirstSide(side: Side) {
-    const sideSwapped = gameSideSwaps[1] ?? false
-    const holder = (side === 'Blue') !== sideSwapped ? 'A' : 'B'
-    setFirstPickingSides((current) => ({ ...current, 1: side }))
-    setSelectionHolder(holder)
-    setSelectionSide(side)
-    setSelectionOrder('First')
-  }
-
-  function setPrepTeam(side: Side, teamId: string) {
-    const isTeamA = (side === 'Blue') !== (gameSideSwaps[1] ?? false)
-    if (isTeamA) setTeamAId(teamId)
-    else setTeamBId(teamId)
+  function chooseFirstSide(side: Side) {
+    setFirstPickingSides((current) => ({ ...current, [activeGame]: side }))
   }
 
   const confirmLaterProgressInvalidation = useCallback(() => {
-    if (!hasLaterGameProgress(activeGame, drafts, gameWinners, gameNotes)) return true
-    if (!window.confirm(`Editing G${activeGame} will clear later games (G${activeGame + 1}+) drafts, results, and notes. Continue?`)) return false
+    const hasLaterSelection = Object.keys(gameFirstSelections).some((game) => Number(game) > activeGame)
+    if (!hasLaterGameProgress(activeGame, drafts, gameWinners, gameNotes) && !hasLaterSelection) return true
+    if (!window.confirm(`Editing G${activeGame} will clear later games (G${activeGame + 1}+) drafts, results, notes, and First Selection choices. Continue?`)) return false
     setGameWinners((current) => keepThroughGame(current, activeGame))
     setGameNotes((current) => keepThroughGame(current, activeGame))
+    setGameFirstSelections((current) => keepThroughGame(current, activeGame))
     return true
-  }, [activeGame, drafts, gameNotes, gameWinners])
+  }, [activeGame, drafts, gameFirstSelections, gameNotes, gameWinners])
 
   const updateCurrentDraft = useCallback((actions: DraftAction[]) => {
     if (!confirmLaterProgressInvalidation()) return
+    setLensSelection((current) => ({ ...current, lens: 'meta_pb' }))
     setDrafts((current) => {
       return { ...keepThroughGame(current, activeGame), [activeGame]: actions }
     })
@@ -668,6 +792,7 @@ function App() {
     const slot = draftSlots[actions.length]
     if (!slot || !championAvailable(champion.key, slot.action, actions)) return
     if (!confirmLaterProgressInvalidation()) return
+    setLensSelection((current) => ({ ...current, lens: 'meta_pb' }))
     setDrafts((previous) => {
       const previousActions = previous[activeGame] ?? emptyDraftActions
       const lockedKeys = new Set(Object.entries(previous)
@@ -702,15 +827,24 @@ function App() {
     if (champion) chooseChampion(champion, preferredRole)
   }, [champions, chooseChampion])
 
-  const championPickerRows = useMemo(() => visibleChampions.map((champion) => {
-    const lockedGame = lockedChampionGames.get(champion.key)
+  const championPickerRows = visibleChampions.map((champion) => {
+    const lens = draftComplete ? null : activeLens
+    const lensItem = lens && exactChampionMatch?.key !== champion.key
+      ? draftLensResults[lens].items.find((item) => item.championKey === champion.key
+        && (activeRole === 'ALL' || item.role === activeRole))
+      : undefined
     return <ChampionPickerRow key={champion.key} champion={champion}
       usage={pickerUsageByKey.get(champion.key) ?? { games: 0, wins: 0 }}
-      lockedGame={lockedGame} currentAction={currentDraftByChampion.get(champion.key)}
+      lensInfo={draftLensTile(lensItem, lens)} preferredRole={lensItem?.role}
+      lockedGame={lockedChampionGames.get(champion.key)} currentAction={currentDraftByChampion.get(champion.key)}
       isDisabled={!nextSlot || !championAvailable(champion.key, nextSlot.action)}
       onPick={chooseChampion} onHover={handleChampionHover} />
-  }), [chooseChampion, currentDraftByChampion, handleChampionHover, lockedChampionGames, nextSlot,
-    pickerUsageByKey, championAvailable, visibleChampions])
+  })
+  const duoCards = !draftComplete && activeLens === 'synergy' && !exactChampionMatch
+    ? buildDraftLensPairCards(draftLensResults.synergy.items, activeRole, search) : []
+  const showDuoCards = !draftComplete && activeLens === 'synergy' && !exactChampionMatch
+  const liveDuoCards = duoCards.filter((card) => card.kind !== 'open_duo')
+  const passiveDuoCards = duoCards.filter((card) => card.kind === 'open_duo')
 
   function setPickRole(index: number, nextRole: Role | 'TBD') {
     const action = currentDraft[index]
@@ -738,6 +872,82 @@ function App() {
     })
   }
 
+  function continueToNextGamePrep() {
+    const nextGame = nextGameAfterResult(format, activeGame, Boolean(gameWinners[activeGame]), seriesComplete)
+    const selection = gameFirstSelections[activeGame]
+    if (!nextGame || (drafts[nextGame] ?? []).length) return
+    const handoff = selection && resolveFirstSelection(selection, teamIdentityForSide('Blue'), teamIdentityForSide('Red'))
+    if (!handoff) return
+    setGameSideSwaps((current) => ({ ...current, [nextGame]: handoff.nextBlueIdentity !== teamAIdentity }))
+    setFirstPickingSides((current) => ({ ...current,
+      [nextGame]: handoff.firstPickerIdentity === handoff.nextBlueIdentity ? 'Blue' : 'Red',
+    }))
+    setActiveLens(null)
+    setActiveGame(nextGame)
+    setActiveView('Setup & Scouting')
+  }
+
+  function startNewSeries() {
+    setActiveLens(null)
+    setDrafts({})
+    setGameWinners({})
+    setGameNotes({})
+    setGameFirstSelections({})
+    setActiveGame(1)
+    setFirstPickingSides({})
+    setGameSideSwaps({})
+    setGameOneSelection(defaultMatchSetupSelection)
+    setMatchSetupOpen(true)
+    setActiveView('Setup & Scouting')
+  }
+
+  function hasSeriesProgress() {
+    return Object.values(drafts).some((actions) => actions.length > 0)
+      || Object.keys(gameWinners).length > 0 || Object.keys(gameNotes).length > 0
+      || Object.keys(gameFirstSelections).length > 0
+  }
+
+  function confirmSeriesClear(message: string) {
+    return !hasSeriesProgress() || window.confirm(message)
+  }
+
+  function startMatchSetup(config: MatchSetupConfig) {
+    const yourTeam = teams.find((team) => team.id === config.yourTeamId)
+    const enemy = teams.find((team) => team.id === config.enemyTeamId)
+    if (!yourTeam || !enemy || yourTeam.id === enemy.id) return false
+
+    const matchupChanged = yourTeam.id !== myTeam?.id || enemy.id !== enemyTeam?.id
+      || config.format !== format
+      || JSON.stringify(config.selection) !== JSON.stringify(gameOneSelection)
+    if (matchupChanged && !confirmSeriesClear('Changing this matchup or Game 1 setup will clear the current games, drafts, results, and notes. Continue?')) return false
+    if (matchupChanged) startNewSeries()
+
+    const nextTeamAId = myTeamSlot === 'A' ? yourTeam.id : enemy.id
+    const nextTeamBId = myTeamSlot === 'B' ? yourTeam.id : enemy.id
+    if (config.format !== format) chooseFormat(config.format)
+    setTeamAId(nextTeamAId)
+    setTeamBId(nextTeamBId)
+    setYearSlice(config.yearSlice)
+    setGameOneSelection(config.selection)
+
+    if (matchupChanged || (activeGame === 1 && !hasSeriesProgress())) {
+      const firstSelection: FirstSelectionDraft = {
+        holder: config.selection.holderTeam === 'my' ? 'Blue' : 'Red',
+        choiceType: config.selection.choiceType,
+        holderChoice: config.selection.holderChoice,
+        opponentChoice: config.selection.opponentChoice,
+      }
+      const resolved = resolveFirstSelection(firstSelection, yourTeam.id, enemy.id)
+      const teamAIdentity = nextTeamAId || '__teamA__'
+      setGameSideSwaps({ 1: resolved ? resolved.nextBlueIdentity !== teamAIdentity : myTeamSlot === 'B' })
+      setFirstPickingSides({ 1: resolved ? resolved.firstPickerIdentity === resolved.nextBlueIdentity ? 'Blue' : 'Red' : 'Blue' })
+    }
+    if (matchupChanged) setActiveGame(1)
+    setMatchSetupOpen(false)
+    setActiveView('Setup & Scouting')
+    return true
+  }
+
   function renderTeamColumn(side: Side) {
     const team = teamForSide(side)
     const profile = team ? fightProfileByTeamId.get(team.id) : undefined
@@ -759,8 +969,11 @@ function App() {
     return (
       <section className={`draft-team-column team-${side.toLowerCase()}`} style={{ gridArea: side.toLowerCase() }} aria-label={`${side} draft column`} key={side}>
         <header className="draft-team-column-header">
-          <div><span>{side.toUpperCase()} SIDE</span><strong>{team?.name ?? 'Select a team in Prep'}</strong></div>
-          {isMyTeam && <span className="draft-my-team-badge">My Team</span>}
+          <div>
+            <div className="draft-team-column-eyebrow"><span>{side.toUpperCase()} SIDE</span>{isMyTeam && <span className="draft-my-team-badge">My Team</span>}</div>
+            {team ? <strong>{team.name}</strong> : <button type="button" className="draft-set-teams-link"
+              onClick={() => { setActiveView('Setup & Scouting'); setMatchSetupOpen(true) }}>Set up teams</button>}
+          </div>
         </header>
         <section className="draft-fight-card" aria-label={`${side} fight tendency`}>
           <div className="draft-fight-heading"><strong>Fight Tendency</strong><span>{profile ? `${profile.games ?? '—'} games` : 'Unavailable'}</span></div>
@@ -781,7 +994,8 @@ function App() {
                   return <div key={slot.index} className={`draft-ban-slot ${action ? 'has-ban' : ''} ${isCurrent ? 'is-current' : ''}`}
                     title={title} aria-label={title} onMouseEnter={() => action && handleChampionHover({ key: action.championKey, name: action.championName })}
                     onMouseLeave={() => setHoveredChampion(null)}>
-                    {action ? <ChampionPortrait name={action.championName} championKey={action.championKey} className="draft-ban-portrait" title={title} /> : <span aria-hidden="true">{isCurrent ? 'BAN' : '—'}</span>}
+                    {action ? <ChampionPortrait name={action.championName} championKey={action.championKey}
+                      className="draft-ban-portrait portrait-unavailable-slash" title={title} /> : <span aria-hidden="true">{isCurrent ? 'BAN' : '—'}</span>}
                   </div>
                 })}
               </div>
@@ -863,7 +1077,7 @@ function App() {
             <span className="brand-caption">WORKBENCH</span>
           </span>
         </a>
-        <div className="dataset-year-control">
+        {activeView !== 'Setup & Scouting' && <div className="dataset-year-control">
           <div className="dataset-year-options" role="group" aria-label="Historical dataset year">
             {yearOptions.map((option) => (
               <button
@@ -881,7 +1095,7 @@ function App() {
             {meta ? `${activeDatasetGames.toLocaleString('en-US')} games` : '— games'}
             {meta && activeDatasetGames < 500 && <small>SPARSE</small>}
           </span>
-        </div>
+        </div>}
         <button className="explanations-toggle" type="button" aria-pressed={showExplanations}
           onClick={() => setShowExplanations((visible) => !visible)}>
           {showExplanations ? 'Hide Explanations' : 'Show Explanations'}
@@ -911,92 +1125,63 @@ function App() {
 
         {activeView === 'Setup & Scouting' && (
           <section className="view-section prep-view-section" aria-label="Prep setup and scouting">
-            <div className="prep-toolbar" aria-label="Series setup">
-              <div className="prep-toolbar-group" role="group" aria-label="Series format">
-                <span className="prep-toolbar-label">Format</span>
-                {[3, 5].map((bestOf) => (
-                  <button className={formatSelected && format === bestOf ? 'is-selected' : ''} type="button" key={bestOf}
-                    aria-pressed={formatSelected && format === bestOf} onClick={() => { chooseFormat(bestOf as SeriesFormat); setFormatSelected(true) }}>
-                    Bo{bestOf}
-                  </button>
-                ))}
-              </div>
-              <label className="prep-team-select team-blue-control"><span>Blue</span>
-                <select value={teamForSide('Blue', 1)?.id ?? ''} disabled={Object.values(drafts).some((draft) => draft.length > 0)} onChange={(event) => setPrepTeam('Blue', event.target.value)}>
-                  <option value="">Team ▾</option>{teams.filter((team) => team.id !== teamForSide('Red', 1)?.id).map((team) => <option value={team.id} key={team.id}>{team.name}</option>)}
-                </select>
-              </label>
-              <button className="prep-swap-button" type="button" aria-label="Swap Blue and Red sides" title="Swap Sides" onClick={swapSides}
-                disabled={(!teamAId && !teamBId) || (drafts[1] ?? []).length > 0}>⇄</button>
-              <label className="prep-team-select team-red-control"><span>Red</span>
-                <select value={teamForSide('Red', 1)?.id ?? ''} disabled={Object.values(drafts).some((draft) => draft.length > 0)} onChange={(event) => setPrepTeam('Red', event.target.value)}>
-                  <option value="">Team ▾</option>{teams.filter((team) => team.id !== teamForSide('Blue', 1)?.id).map((team) => <option value={team.id} key={team.id}>{team.name}</option>)}
-                </select>
-              </label>
-              <div className="prep-toolbar-group prep-my-team" role="group" aria-label="My Team">
-                <span className="prep-toolbar-label">My Team</span>
-                {(['Blue', 'Red'] as const).map((side) => {
-                  const slot = (side === 'Blue') !== (gameSideSwaps[1] ?? false) ? 'A' : 'B'
-                  const team = slot === 'A' ? teamA : teamB
-                  return <button type="button" key={side} aria-pressed={myTeamSlot === slot} className={myTeamSlot === slot ? 'is-selected' : ''}
-                    onClick={() => setMyTeamSlot(slot)}>{team?.name ?? `${side}Team`}</button>
-                })}
-              </div>
-              <div className="prep-toolbar-group prep-first-pick" role="group" aria-label="First Pick">
-                <span className="prep-toolbar-label">First Pick</span>
-                {sides.map((side) => <button type="button" key={side} aria-pressed={firstPickingSides[1] === side}
-                  className={`${firstPickingSides[1] === side ? 'is-selected' : ''} side-option-${side.toLowerCase()}`}
-                  disabled={(drafts[1] ?? []).length > 0} onClick={() => choosePrepFirstSide(side)}>{side}</button>)}
-              </div>
-              <details className="prep-selection-override">
-                <summary>Selection override</summary>
-                <div className="prep-override-fields">
-                  <label>Holder<select value={selectionHolder} onChange={(event) => { setSelectionHolder(event.target.value as 'A' | 'B' | ''); setSelectionSide(''); setSelectionOrder('') }}>
-                    <option value="">Choose team</option><option value="A">{teamA?.name ?? 'Team A'}</option><option value="B">{teamB?.name ?? 'Team B'}</option>
-                  </select></label>
-                  <label>Side<select value={selectionSide} onChange={(event) => {
-                    const side = event.target.value as Side | ''
-                    setSelectionSide(side)
-                    if (side && selectionHolder) setGameSideSwaps((current) => ({ ...current, 1: (selectionHolder === 'A') !== (side === 'Blue') }))
-                    if (side && selectionOrder) setFirstPickingSides((current) => ({ ...current, 1: selectionOrder === 'First' ? side : side === 'Blue' ? 'Red' : 'Blue' }))
-                  }} disabled={!selectionHolder}><option value="">Choose side</option><option>Blue</option><option>Red</option></select></label>
-                  <label>Choice<select value={selectionOrder} onChange={(event) => {
-                    const order = event.target.value as 'First' | 'Second' | ''
-                    setSelectionOrder(order)
-                    if (order && selectionSide) setFirstPickingSides((current) => ({ ...current, 1: order === 'First' ? selectionSide : selectionSide === 'Blue' ? 'Red' : 'Blue' }))
-                  }} disabled={!selectionSide}><option value="">Choose order</option><option>First</option><option>Second</option></select></label>
-                </div>
-              </details>
-              <span className="prep-source-label">{dataSource === 'demo' ? 'Demo data' : dataSource === 'bundle' ? 'Bundle loaded' : ''}</span>
-              <input ref={fileInputRef} className="visually-hidden-file-input" type="file" accept=".json,application/json" multiple
-                aria-label="Choose champions.json, teams.json, meta_summary.json, and optional objective and slice3 aggregates" onChange={loadDataBundle} />
-              <button className="prep-toolbar-action" type="button" onClick={() => fileInputRef.current?.click()}>Load Bundle</button>
-              <button className="prep-toolbar-action" type="button" onClick={() => {
-                if (!window.confirm('Start a new series and clear the current drafts and notes?')) return
-                setDrafts({}); setGameWinners({}); setGameNotes({}); setActiveGame(1); setFirstPickingSides({}); setGameSideSwaps({}); setSelectionHolder(''); setSelectionSide(''); setSelectionOrder('')
-              }}>New series</button>
-            </div>
-
-            <div className="prep-page-layout">
-              <PrepView data={data} profiles={teamProfiles} yearSlice={yearSlice} blueTeam={currentBlueTeam ?? null} redTeam={currentRedTeam ?? null}
+            <input ref={fileInputRef} className="visually-hidden-file-input" type="file" accept=".json,application/json" multiple
+              aria-label="Choose champions.json, teams.json, meta_summary.json, and optional objective and slice3 aggregates" onChange={loadDataBundle} />
+            {matchSetupOpen || !myTeam || !enemyTeam ? <div className="prep-setup-stage">
+              <PrepView data={data} profiles={teamProfiles} availableTeams={teams} yearSlice={yearSlice} blueTeam={currentBlueTeam ?? null} redTeam={currentRedTeam ?? null}
                 myTeam={myTeam ?? null} enemyTeam={enemyTeam ?? null} objectivePriority={objectivePriority}
                 filledRoles={filledRolesForActiveSide} bannedChampionKeys={bannedChampionKeys} pickedChampionKeys={pickedChampionKeys} lockedChampions={Object.fromEntries(lockedChampionGames)}
-                activeGame={activeGame} seriesFormat={format}
+                activeGame={activeGame} seriesFormat={format} setupOpen={matchSetupOpen || !myTeam || !enemyTeam} setupSelection={gameOneSelection}
+                onStartMatchSetup={startMatchSetup} onCancelMatchSetup={() => setMatchSetupOpen(false)}
                 analytics={<Slice3Analytics data={data?.slice3 ?? null} yearSlice={yearSlice} currentPicks={currentPickChoices}
                   lockedChampions={Object.fromEntries(lockedChampionGames)} bannedChampionKeys={bannedChampionKeys} pickedChampionKeys={pickedChampionKeys}
                   filledRoles={filledRolesForActiveSide} responseMode={responseMode} onResponseModeChange={setResponseMode} onChampionHover={handleChampionHover} />} />
-              <div className="prep-footer">
+            </div> : <>
+              <div className="prep-active-matchup-bar" aria-label="Active matchup">
+                <div className="prep-active-matchup-teams">
+                  {sides.map((side) => <div className={`prep-active-team team-${side.toLowerCase()}`} key={side}>
+                    <span>{side} SIDE</span><strong>{teamNameForSide(side)}</strong>
+                    <small>{firstPickingSide === side ? 'First Pick' : 'Second Pick'}</small>
+                  </div>)}
+                  <span className="prep-active-format">{formatName(format)} · Game {activeGame}</span>
+                </div>
+                <div className="prep-active-matchup-actions">
+                  <span className="prep-source-label">{dataSource === 'demo' ? 'Demo data' : dataSource === 'bundle' ? 'Bundle loaded' : ''}</span>
+                  <div className="prep-active-slice" role="group" aria-label="Data slice">
+                    {yearOptions.map((option) => <button type="button" key={option.key} aria-pressed={yearSlice === option.key}
+                      className={yearSlice === option.key ? 'is-selected' : ''} onClick={() => setYearSlice(option.key)}>{option.label}</button>)}
+                  </div>
+                  <button type="button" className="prep-active-button" onClick={toggleGameSides} disabled={currentDraft.length > 0}>Swap Sides</button>
+                  <button type="button" className="prep-active-button is-primary" onClick={() => setMatchSetupOpen(true)}>Edit Matchup</button>
+                  <button type="button" className="prep-active-button" onClick={() => fileInputRef.current?.click()}>Load Bundle</button>
+                  <button type="button" className="prep-active-button" onClick={() => {
+                    if (!confirmSeriesClear('Start a new series and clear the current drafts, results, and notes?')) return
+                    startNewSeries()
+                  }}>New series</button>
+                </div>
+              </div>
+            </>}
+
+            <div className="prep-page-layout">
+              {!matchSetupOpen && myTeam && enemyTeam && <PrepView data={data} profiles={teamProfiles} availableTeams={teams} yearSlice={yearSlice}
+                blueTeam={currentBlueTeam ?? null} redTeam={currentRedTeam ?? null}
+                myTeam={myTeam ?? null} enemyTeam={enemyTeam ?? null} objectivePriority={objectivePriority}
+                filledRoles={filledRolesForActiveSide} bannedChampionKeys={bannedChampionKeys} pickedChampionKeys={pickedChampionKeys} lockedChampions={Object.fromEntries(lockedChampionGames)}
+                activeGame={activeGame} seriesFormat={format} setupOpen={false} setupSelection={gameOneSelection}
+                onStartMatchSetup={startMatchSetup} onCancelMatchSetup={() => setMatchSetupOpen(false)}
+                analytics={<Slice3Analytics data={data?.slice3 ?? null} yearSlice={yearSlice} currentPicks={currentPickChoices}
+                  lockedChampions={Object.fromEntries(lockedChampionGames)} bannedChampionKeys={bannedChampionKeys} pickedChampionKeys={pickedChampionKeys}
+                  filledRoles={filledRolesForActiveSide} responseMode={responseMode} onResponseModeChange={setResponseMode} onChampionHover={handleChampionHover} />} />}
+              {!matchSetupOpen && myTeam && enemyTeam && <div className="prep-footer">
                 <div className="prep-footer-context">
                   {activeGame === 1 ? <span className="prep-open-status">G1: All champions open</span> : <FearlessStrip activeGame={activeGame} locks={fearlessLocks} />}
                   <div className="prep-series-notes">{Object.entries(gameNotes).filter(([, note]) => note.trim()).map(([game, note]) => <span key={game}>G{game}: {note}</span>)}</div>
                 </div>
                 <div className="prep-continue-group">
-                  {!(teamAId && teamBId && formatSelected && firstPickingSides[1] && selectionHolder && selectionSide && selectionOrder)
-                    && <span>Select both teams, a format, and First Pick.</span>}
-                  <button type="button" disabled={!(teamAId && teamBId && formatSelected && firstPickingSides[1] && selectionHolder && selectionSide && selectionOrder)}
+                  <button type="button" disabled={!teamAId || !teamBId || teamAId === teamBId}
                     onClick={() => setActiveView('Draft Cockpit')}>Continue to Draft Cockpit →</button>
                 </div>
-              </div>
+              </div>}
             </div>
 
           </section>
@@ -1026,7 +1211,7 @@ function App() {
                       role="tab"
                       aria-selected={activeGame === game}
                       aria-controls="draft-cockpit-grid"
-                      onClick={() => setActiveGame(game)}
+                      onClick={() => { setActiveLens(null); setActiveGame(game) }}
                     >
                       G{game}
                       {winnerSide && <small>{winnerSide[0]}</small>}
@@ -1132,6 +1317,9 @@ function App() {
                       Hide unavailable · {hideUnavailable ? 'ON' : 'OFF'}
                     </button>
                   </header>
+                  {!draftComplete && <DraftLensBar action={nextSlot?.action ?? 'pick'} activeLens={activeLens}
+                    results={draftLensResults} repliesDisabled={currentDraft.filter((action) => action.action === 'pick').length === 0}
+                    onSelect={(lens) => setActiveLens((current) => current === lens ? null : lens)} />}
                   <div className="draft-picker-tools">
                     <label className="champion-search"><span className="sr-only">Search champions</span>
                       <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search champions..." />
@@ -1144,12 +1332,39 @@ function App() {
                       </button>)}
                     </div>
                   </div>
-                  <div className="champion-list" aria-label="Champions">
-                    {championPickerRows}
-                    {!visibleChampions.length && <p className="picker-empty">{filteredChampions.length ? 'Unavailable champions are hidden. Turn off Hide unavailable.' : 'No champions match this search.'}</p>}
+                  {!draftComplete && <DraftLensStatus activeLens={activeLens}
+                    results={draftLensResults} activeRole={activeRole} search={search}
+                    onClear={() => setActiveLens(null)} />}
+                  <div className={`champion-list ${showDuoCards ? 'is-duo-list' : ''}`} aria-label="Champions">
+                    {showDuoCards ? <>
+                      {liveDuoCards.length > 0 && passiveDuoCards.length > 0 && <h3 className="duo-group-heading">Live Triggers</h3>}
+                      {liveDuoCards.map((card) => <DraftLensPairCardView key={card.id} card={card}
+                        onSelect={chooseChampionByKey} onHover={handleChampionHover} />)}
+                      {liveDuoCards.length > 0 && passiveDuoCards.length > 0 && <h3 className="duo-group-heading">Open Duos</h3>}
+                      {passiveDuoCards.map((card) => <DraftLensPairCardView key={card.id} card={card}
+                        onSelect={chooseChampionByKey} onHover={handleChampionHover} />)}
+                      {!duoCards.length && <div className="picker-empty" role="status">
+                        <span>{draftLensResults.synergy.emptyReason ?? 'No Duos match the current filters.'}</span>
+                        {(activeRole !== 'ALL' || search.trim()) && <button type="button" className="picker-empty-link"
+                          onClick={() => { setActiveRole('ALL'); setSearch('') }}>Clear search and role</button>}
+                      </div>}
+                    </> : <>
+                      {championPickerRows}
+                      {!visibleChampions.length && <div className="picker-empty" role="status">
+                        <span>{filteredChampions.length ? 'Unavailable champions are hidden. Turn off Hide unavailable.'
+                          : effectiveLens && (draftLensResults[effectiveLens].emptyReason?.startsWith('No high-lift')
+                            || !draftLensResults[effectiveLens].items.length)
+                            ? draftLensResults[effectiveLens].emptyReason ?? 'No champion qualifies for this lens.'
+                            : 'No champions match the current filters.'}</span>
+                        {activeRole !== 'ALL' && !exactChampionMatch && <button type="button" className="picker-empty-link"
+                          onClick={() => { setActiveRole('ALL'); setActiveLens(null) }}>Show all</button>}
+                        {effectiveLens && <button type="button" className="picker-empty-link"
+                          onClick={() => { setActiveLens(null); setActiveRole('ALL'); setSearch('') }}>Clear filter</button>}
+                      </div>}
+                    </>}
                   </div>
                 </section>
-                <LiveContextStrip
+                {draftComplete && <LiveContextStrip
                   champions={champions} blueTeam={currentBlueTeam} redTeam={currentRedTeam}
                   slice3={data?.slice3 ?? null} teamProfiles={teamProfiles} yearSlice={yearSlice}
                   currentDraft={currentDraft} nextSlot={nextSlot} turnIndex={currentDraft.length}
@@ -1160,7 +1375,7 @@ function App() {
                   responseMode={responseMode} onResponseModeChange={setResponseMode}
                   onChampionAction={chooseChampionByKey} onChampionHover={handleChampionHover}
                   onContinueToBrief={() => setActiveView('Pools & Brief')}
-                />
+                />}
               </div>
               {renderTeamColumn('Red')}
               <div className="draft-cockpit-footer" style={{ gridArea: 'footer' }}>
@@ -1193,9 +1408,10 @@ function App() {
               myTeamId={myTeamSlot === 'A' ? teamAIdentity : teamBIdentity}
               currentWinner={winnerSideForGame(activeGame)}
               seriesWinsBefore={seriesWinsBefore}
-              nextGameHasDraft={(drafts[activeGame + 1] ?? []).length > 0}
+              firstSelection={gameFirstSelections[activeGame]}
               profiles={teamProfiles}
               yearSlice={yearSlice}
+              slice3={data?.slice3?.[yearSlice]}
               picks={briefPicks}
               priorNotes={priorGameNotes}
               note={gameNotes[activeGame] ?? ''}
@@ -1205,34 +1421,11 @@ function App() {
                 else delete next[activeGame]
                 return next
               })}
-              onCommit={({ winner, nextBlueTeam, firstPickingTeam }) => {
-                const nextGame = activeGame + 1
-                if ((drafts[nextGame] ?? []).length) return
-                setGameWinners((current) => ({ ...current, [activeGame]: teamIdentityForSide(winner) }))
-                setGameSideSwaps((current) => ({ ...current, [nextGame]: teamIdentityForSide(nextBlueTeam) !== teamAIdentity }))
-                setFirstPickingSides((current) => ({ ...current, [nextGame]: firstPickingTeam === nextBlueTeam ? 'Blue' : 'Red' }))
-              }}
-              onCommitWinner={(winner) => setGameWinners((current) => ({
-                ...current, [activeGame]: teamIdentityForSide(winner),
-              }))}
-              onNavigate={(destination) => {
-                if ((drafts[activeGame + 1] ?? []).length) { window.alert('Reset the next game before changing its handoff.'); return }
-                setActiveGame(activeGame + 1)
-                setActiveView(destination === 'prep' ? 'Setup & Scouting' : 'Draft Cockpit')
-              }}
-              onContinueToSeries={() => setActiveView('Series')}
-              onStartNewSeries={() => {
-                setDrafts({})
-                setGameWinners({})
-                setGameNotes({})
-                setActiveGame(1)
-                setFirstPickingSides({})
-                setGameSideSwaps({})
-                setSelectionHolder('')
-                setSelectionSide('')
-                setSelectionOrder('')
-                setFormatSelected(false)
-                setActiveView('Setup & Scouting')
+              onCommitWinner={(winner) => setGameWinners((current) =>
+                recordGameWinner(current, activeGame, teamIdentityForSide(winner)))}
+              onContinueToSeries={(selection) => {
+                setGameFirstSelections((current) => ({ ...current, [activeGame]: selection }))
+                setActiveView('Series')
               }}
             />
           </section>
@@ -1248,9 +1441,18 @@ function App() {
               { id: teamBId || '__teamB__', name: teamB?.name ?? 'Team B', data: teamB, isMyTeam: myTeamSlot === 'B' },
             ]}
             champions={champions}
+            presence={draftLensPresence?.[yearSlice]}
             yearSlice={yearSlice}
             showExplanations={showExplanations}
+            winnerLogged={Boolean(gameWinners[activeGame])}
+            seriesComplete={seriesComplete}
+            seriesWinnerName={seriesWinnerName}
+            seriesCompleteScore={seriesCompleteScore}
+            firstSelection={gameFirstSelections[activeGame]}
+            nextGameHasDraft={(drafts[activeGame + 1] ?? []).length > 0}
             onSelectGame={setActiveGame}
+            onContinueToPrep={continueToNextGamePrep}
+            onStartNewSeries={startNewSeries}
           />
         )}
       </div>

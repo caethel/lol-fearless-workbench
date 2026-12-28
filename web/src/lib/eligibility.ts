@@ -1,6 +1,8 @@
 import type { Role, YearSlice } from './sliceData'
 
 export const MIN_FLEX_SHARE = 0.10
+export const COMFORT_REGULAR_FLOORS: Record<YearSlice, number> = { all: 6, y2026: 3 }
+export const COMFORT_LOW_N_FLOORS: Record<YearSlice, number> = { all: 3, y2026: 2 }
 
 const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
 

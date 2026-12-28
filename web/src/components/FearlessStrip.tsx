@@ -54,10 +54,11 @@ export default function FearlessStrip({ activeGame, locks, handoff }: FearlessSt
                 <div className="fearless-lock-icons" key={group.label} aria-label={`${group.label} lockouts`}>
                   <span>{group.label}:</span>
                   {group.locks.map((lock) => {
-                    const title = `G${lock.game} · ${lock.team} · ${lock.championName} (${lock.role ?? 'TBD'})${lock.flexDistribution ? ` · ${lock.flexDistribution}` : ''}`
+                    const title = `${lock.championName} · Unavailable (Fearless)`
                     return (
                       <span className="fearless-lock-icon" key={`${lock.championKey}-${lock.game}`} title={title} tabIndex={0} aria-label={title}>
-                        <ChampionPortrait name={lock.championName} championKey={lock.championKey} className="locked-champion-portrait" title={title} />
+                        <ChampionPortrait name={lock.championName} championKey={lock.championKey}
+                          className="locked-champion-portrait portrait-unavailable-slash" title={title} />
                       </span>
                     )
                   })}

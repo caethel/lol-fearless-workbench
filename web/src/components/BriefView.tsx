@@ -1,26 +1,20 @@
-import { useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { useState } from 'react'
 import ChampionPortrait from './ChampionPortrait'
-import JunglerHeatmap from './JunglerHeatmap'
-import { formatBalanceCaption, formatDirectionalPp, getFightTagPresentation } from './PassBInsights'
+import { formatBalanceCaption, formatDirectionalPp } from './PassBInsights'
 import { liveBalanceReadout } from '../lib/liveBalance'
 import { damageTypeForChampion, type DamageType } from '../lib/damageType'
 import { commitSelectedWinner } from '../lib/briefWinner'
 import InfoTip from './InfoTip'
-import { getBalanceCoefficient, getTeamFightProfile, type TeamProfiles } from '../lib/teamProfiles'
-import type { Role, Side, Team, YearSlice } from '../lib/sliceData'
+import { getBalanceCoefficient, type TeamProfiles } from '../lib/teamProfiles'
+import type { FirstSelectionDraft } from '../lib/seriesWorkflow'
+import JunglerHeatmap from './JunglerHeatmap'
+import type { Role, Side, Slice3YearSlice, Team, YearSlice } from '../lib/sliceData'
 
 export type BriefPick = {
   championKey: string
   championName: string
   side: Side
   role?: Role
-}
-
-type Handoff = {
-  winner: Side
-  nextBlueTeam: Side
-  firstPickingTeam: Side
 }
 
 type BriefViewProps = {
@@ -34,21 +28,20 @@ type BriefViewProps = {
   myTeamId: string
   currentWinner?: Side
   seriesWinsBefore: Record<string, number>
-  nextGameHasDraft: boolean
+  firstSelection?: FirstSelectionDraft
   profiles: TeamProfiles | null
   yearSlice: YearSlice
+  slice3?: Slice3YearSlice
   picks: BriefPick[]
   priorNotes: { game: number; note: string }[]
   note: string
   onNotesChange: (note: string) => void
-  onCommit: (handoff: Handoff) => void
   onCommitWinner: (winner: Side) => void
-  onNavigate: (destination: 'prep' | 'draft') => void
-  onStartNewSeries: () => void
-  onContinueToSeries: () => void
+  onContinueToSeries: (selection: FirstSelectionDraft) => void
 }
 
 const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
+const duoCategories = ['JGL+MID', 'BOT+SUP'] as const
 const damageTypes: DamageType[] = ['AD', 'AP', 'Hybrid', 'Tank/Utility']
 const damageTypeLabels: Record<DamageType, string> = {
   AD: 'AD',
@@ -63,13 +56,6 @@ function damageTypeSlug(type: DamageType) {
 
 function otherSide(side: Side): Side {
   return side === 'Blue' ? 'Red' : 'Blue'
-}
-
-function compactPaceLabel(label: string) {
-  if (label === 'Early Fighter') return 'Pre-15'
-  if (label === 'Late Fighter') return 'Post-15'
-  if (label === 'Balanced Pace') return 'Balanced'
-  return label
 }
 
 function damageCounts(picks: BriefPick[]) {
@@ -94,29 +80,64 @@ function BalanceDrivers({ picks, profiles, yearSlice, axis }: {
     const coefficient = getBalanceCoefficient(profiles, yearSlice, pick.championName, pick.role)
     const raw = axis === 'early' ? coefficient?.early_pp : coefficient?.late_pp
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return []
-    return [{ ...pick, value: raw * (pick.side === 'Blue' ? 1 : -1) }]
+    return [{ ...pick, value: raw * (pick.side === 'Blue' ? 1 : -1), pickerValue: raw }]
   }).sort((left, right) => Math.abs(right.value) - Math.abs(left.value)).slice(0, 3)
   return <div className="brief-balance-drivers" aria-label={`${axis} Ridge drivers`}>
     <span>Top Ridge drivers</span>
-    {drivers.length ? drivers.map((driver) => <span className="brief-balance-driver-chip" key={`${driver.championKey}:${driver.side}`}>
-      {driver.championName} · {driver.role} <b className={driver.value > 0 ? 'is-blue' : driver.value < 0 ? 'is-red' : 'is-neutral'}>{formatDirectionalPp(driver.value)}</b> · {driver.side}
-    </span>) : <span>Role coefficients unavailable for these picks.</span>}
+    {drivers.length ? drivers.map((driver) => {
+      const magnitude = Math.abs(driver.pickerValue).toFixed(1)
+      const sign = driver.pickerValue > 0 ? '+' : driver.pickerValue < 0 ? '−' : ''
+      const signed = `${sign}${magnitude} pp`
+      const direction = driver.pickerValue > 0 ? `for ${driver.side} (+${magnitude} pp toward ${driver.side})`
+        : driver.pickerValue < 0 ? `against ${driver.side} (+${magnitude} pp toward ${otherSide(driver.side)})` : `for ${driver.side} (no shift)`
+      return <span className="brief-balance-driver-chip" key={`${driver.championKey}:${driver.side}`}
+        title={`${driver.championName} (${driver.side}) shifts ${axis === 'early' ? '0–15m Early Lead Built' : '15m+ Late Conversion'} by ${signed} ${direction}.`}>
+        {driver.championName} · {driver.role} ({driver.side}) <b className={driver.pickerValue > 0 ? 'is-positive' : driver.pickerValue < 0 ? 'is-negative' : 'is-neutral'}>{signed}</b>
+      </span>
+    }) : <span>Role coefficients unavailable for these picks.</span>}
   </div>
 }
 
-function TeamFightRows({ team, profiles, yearSlice }: { team?: Team; profiles: TeamProfiles | null; yearSlice: YearSlice }) {
-  const profile = team ? getTeamFightProfile(profiles, yearSlice, team.id) : undefined
-  const buckets = profile?.buckets
-  const pace = getFightTagPresentation(profile?.tags?.early_late, 'early_late',
-    Boolean(buckets?.pre15?.insufficient_sample || buckets?.post15?.insufficient_sample))
-  const ahead = getFightTagPresentation(profile?.tags?.when_ahead, 'when_ahead', Boolean(buckets?.ahead?.insufficient_sample))
-  const behind = getFightTagPresentation(profile?.tags?.when_behind, 'when_behind', Boolean(buckets?.behind?.insufficient_sample))
-  return <div className="brief-fight-rows">
-    <div><span>More Aggressive In</span><strong className={`brief-fight-pill is-${pace.tone}`}>{compactPaceLabel(pace.label)}</strong></div>
-    <div><span>When Ahead</span><strong className={`brief-fight-pill is-${ahead.tone}`}>{ahead.label}</strong></div>
-    <div><span>When Behind</span><strong className={`brief-fight-pill is-${behind.tone}`}>{behind.label}</strong></div>
-    <small>{profile ? `League-normalized profile · ${profile.games ?? '—'} games${buckets?.pre15?.insufficient_sample ? ' · limited pace sample' : ''}` : 'Fight profile unavailable in this slice.'}</small>
-  </div>
+function normalizedChampionKey(key: string) {
+  return key.toLowerCase().replace(/[^a-z0-9]/g, '')
+}
+
+function ActiveVerifiedKitSynergies({ blueTeam, redTeam, blueTeamIdentity, redTeamIdentity, bluePicks, redPicks, slice3 }: {
+  blueTeam?: Team
+  redTeam?: Team
+  blueTeamIdentity: string
+  redTeamIdentity: string
+  bluePicks: BriefPick[]
+  redPicks: BriefPick[]
+  slice3?: Slice3YearSlice
+}) {
+  const teams = [
+    { side: 'Blue' as const, team: blueTeam, identity: blueTeamIdentity, picks: bluePicks },
+    { side: 'Red' as const, team: redTeam, identity: redTeamIdentity, picks: redPicks },
+  ]
+  return <section className="brief-card brief-verified-synergies-card" aria-label="Active Verified Kit Synergies">
+    <div className="brief-card-heading"><h3>Active Verified Kit Synergies</h3><span>Current lineup · verified pairs only</span></div>
+    <div className="brief-verified-duo-teams">{teams.map(({ side, team, identity, picks: sidePicks }) => {
+      const selectedKeys = new Set(sidePicks.map((pick) => normalizedChampionKey(pick.championKey)))
+      const stats = slice3?.teams[team?.id ?? identity]
+      const activeDuos = duoCategories.flatMap((category) => (stats?.verified_duos?.[category] ?? [])
+        .filter((duo) => selectedKeys.has(normalizedChampionKey(duo.champion_a.champion_key))
+          && selectedKeys.has(normalizedChampionKey(duo.champion_b.champion_key)))
+        .map((duo) => ({ duo, category })))
+      return <section className={`brief-verified-duo-team is-${side.toLowerCase()}`} key={side}>
+        <strong>{side} · {team?.name ?? side}</strong>
+        {activeDuos.length ? activeDuos.map(({ duo, category }) => <article className="brief-verified-duo-row"
+          key={`${side}:${category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}>
+          <div className="brief-verified-duo-champions">
+            <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key} className="brief-verified-duo-portrait" />
+            <span>{duo.champion_a.champion_name} + {duo.champion_b.champion_name}</span>
+            <ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key} className="brief-verified-duo-portrait" />
+          </div>
+          <small>{category} · {duo.wins}–{duo.games - duo.wins} · {duo.games}g</small>
+        </article>) : <p className="brief-empty">No verified pair is active in this lineup.</p>}
+      </section>
+    })}</div>
+  </section>
 }
 
 export default function BriefView({
@@ -130,30 +151,23 @@ export default function BriefView({
   myTeamId,
   currentWinner,
   seriesWinsBefore,
-  nextGameHasDraft,
+  firstSelection,
   profiles,
   yearSlice,
+  slice3,
   picks,
   priorNotes,
   note,
   onNotesChange,
-  onCommit,
   onCommitWinner,
-  onNavigate,
-  onStartNewSeries,
   onContinueToSeries,
 }: BriefViewProps) {
-  const briefRootRef = useRef<HTMLDivElement>(null)
-  const [junglerHeader, setJunglerHeader] = useState<HTMLElement | null>(null)
-  useEffect(() => {
-    const target = briefRootRef.current?.querySelector('.jungler-heatmap-heading > div')
-    if (target instanceof HTMLElement) setJunglerHeader(target)
-  }, [])
+  const savedSelection = firstSelection ?? { holder: currentWinner ? otherSide(currentWinner) : '', choiceType: '', holderChoice: '', opponentChoice: '' }
   const [winner, setWinner] = useState<Side | ''>(currentWinner ?? '')
-  const [holder, setHolder] = useState<Side | ''>(currentWinner ? otherSide(currentWinner) : '')
-  const [choiceType, setChoiceType] = useState<'side' | 'order' | ''>('')
-  const [holderChoice, setHolderChoice] = useState<Side | 'First' | 'Second' | ''>('')
-  const [opponentChoice, setOpponentChoice] = useState<Side | 'First' | 'Second' | ''>('')
+  const [holder, setHolder] = useState<Side | ''>(savedSelection.holder)
+  const [choiceType, setChoiceType] = useState<'side' | 'order' | ''>(savedSelection.choiceType)
+  const [holderChoice, setHolderChoice] = useState<Side | 'First' | 'Second' | ''>(savedSelection.holderChoice)
+  const [opponentChoice, setOpponentChoice] = useState<Side | 'First' | 'Second' | ''>(savedSelection.opponentChoice)
   const [copied, setCopied] = useState(false)
   const [copyError, setCopyError] = useState('')
   const [savedNote, setSavedNote] = useState(false)
@@ -175,7 +189,6 @@ export default function BriefView({
   const opposingIdentity = winner === 'Blue' ? redTeamIdentity : blueTeamIdentity
   const opposingWins = seriesWinsBefore[opposingIdentity] ?? 0
   const opponent = holder ? otherSide(holder) : ''
-  const canHandoff = Boolean(winner && holder && choiceType && holderChoice && opponentChoice && !clinched && !nextGameHasDraft && game < format)
 
   async function copyBrief() {
     const blueTypes = damageSummary(blueDamage.counts)
@@ -206,30 +219,17 @@ export default function BriefView({
     setOpponentChoice('')
   }
 
-  function saveHandoff(destination: 'prep' | 'draft') {
-    if (!winner || !holder || !choiceType || !holderChoice || !opponentChoice || clinched || nextGameHasDraft || game >= format) return
-    onNotesChange(note)
-    const otherTeam = otherSide(holder)
-    const nextBlueTeam: Side = choiceType === 'side'
-      ? holderChoice === 'Blue' ? holder : otherTeam
-      : opponentChoice === 'Blue' ? otherTeam : holder
-    const firstPickingTeam: Side = choiceType === 'side'
-      ? opponentChoice === 'First' ? otherTeam : holder
-      : holderChoice === 'First' ? holder : otherTeam
-    onCommit({ winner, nextBlueTeam, firstPickingTeam })
-    onNavigate(destination)
-  }
-
   function continueToSeries() {
+    onNotesChange(note)
     commitSelectedWinner(winner, onCommitWinner)
-    onContinueToSeries()
+    onContinueToSeries({ holder, choiceType, holderChoice, opponentChoice })
   }
 
   const blueName = blueTeam?.name ?? 'Blue'
   const redName = redTeam?.name ?? 'Red'
 
   return (
-    <div className="brief-view" ref={briefRootRef}>
+    <div className="brief-view">
       <header className="brief-summary-header">
         <div><span className="brief-eyebrow">POST-DRAFT · G{game} / {formatName(format)}</span><h2>60-Second Game Recap</h2></div>
         <div className="brief-matchup">
@@ -243,6 +243,24 @@ export default function BriefView({
         <BriefLineup side="Blue" name={blueName} isMyTeam={blueTeam?.id === myTeamId} picks={bluePicks} />
         <strong className="brief-lineup-vs">VS</strong>
         <BriefLineup side="Red" name={redName} isMyTeam={redTeam?.id === myTeamId} picks={redPicks} />
+      </section>
+
+      <div className="brief-activity-row" aria-label="Draft activity and verified synergies">
+        <JunglerHeatmap blueTeamId={blueTeam?.id ?? blueTeamIdentity} redTeamId={redTeam?.id ?? redTeamIdentity}
+          myTeamId={myTeamId} blueTeamName={blueName} redTeamName={redName} yearSlice={yearSlice} picks={picks} />
+        <ActiveVerifiedKitSynergies blueTeam={blueTeam} redTeam={redTeam} blueTeamIdentity={blueTeamIdentity}
+          redTeamIdentity={redTeamIdentity} bluePicks={bluePicks} redPicks={redPicks} slice3={slice3} />
+      </div>
+
+      <section className="brief-card brief-notes-card" aria-label="Series notes and copy brief">
+        <div className="brief-card-heading"><h3>Series Notes</h3><button type="button" className="brief-copy-button" onClick={() => void copyBrief()}>{copied ? 'Copied' : 'Copy Brief'}</button></div>
+        {priorNotes.length > 0 && <div className="brief-prior-notes">{priorNotes.map(({ game: notedGame, note: priorNote }) => <p key={notedGame}><strong>Game {notedGame}:</strong> “{priorNote}”</p>)}</div>}
+        <label className="brief-note-label">Game {game} notes:<textarea value={note} onChange={(event) => { onNotesChange(event.target.value); setSavedNote(false) }}
+          placeholder="Plan, bad-case contingency, or next-game adaptation..." /></label>
+        {copyError && <p className="brief-copy-error" role="status">{copyError}</p>}
+        <button type="button" className="brief-note-save" onClick={() => { onNotesChange(note); setSavedNote(true); window.setTimeout(() => setSavedNote(false), 1600) }}>
+          {savedNote ? 'Saved' : 'Save Note'}
+        </button>
       </section>
 
       <section className="brief-card brief-balance-card" aria-label={isCompleteDraft ? 'Final team balance' : 'Current balance (incomplete draft)'}>
@@ -271,37 +289,6 @@ export default function BriefView({
         <DamageTeam label="Red" name={redName} damage={redDamage} picks={redPicks} />
       </section>
 
-      <div className="brief-activity-row">
-        <div className="brief-activity-left">
-          <section className="brief-card brief-fight-card" aria-label="Fight tendency comparison">
-            <div className="brief-card-heading"><h3>Fight Tendency</h3><span className="ui-explanation">League-normalized · same axes as Prep</span></div>
-            <div className="brief-fight-comparison">
-              <div className="brief-fight-team"><strong className="is-blue">{blueName}</strong><TeamFightRows team={blueTeam} profiles={profiles} yearSlice={yearSlice} /></div>
-              <div className="brief-fight-team"><strong className="is-red">{redName}</strong><TeamFightRows team={redTeam} profiles={profiles} yearSlice={yearSlice} /></div>
-            </div>
-          </section>
-
-        </div>
-
-        <JunglerHeatmap blueTeamId={blueTeam?.id ?? blueTeamIdentity} redTeamId={redTeam?.id ?? redTeamIdentity}
-          myTeamId={myTeamId} blueTeamName={blueName} redTeamName={redName} yearSlice={yearSlice} picks={picks} />
-        {junglerHeader && createPortal(
-          <p className="ui-explanation coaching-caption jungler-heatmap-coach-caption">Maps pre-15 kills and skirmishes; objectives are separate, and events do not prove fight initiation.</p>,
-          junglerHeader,
-        )}
-      </div>
-
-      <section className="brief-card brief-notes-card" aria-label="Series notes and copy brief">
-        <div className="brief-card-heading"><h3>Series Notes</h3><button type="button" className="brief-copy-button" onClick={() => void copyBrief()}>{copied ? 'Copied' : 'Copy Brief'}</button></div>
-        {priorNotes.length > 0 && <div className="brief-prior-notes">{priorNotes.map(({ game: notedGame, note: priorNote }) => <p key={notedGame}><strong>Game {notedGame}:</strong> “{priorNote}”</p>)}</div>}
-        <label className="brief-note-label">Game {game} notes:<textarea value={note} onChange={(event) => { onNotesChange(event.target.value); setSavedNote(false) }}
-          placeholder="Plan, bad-case contingency, or next-game adaptation..." /></label>
-        {copyError && <p className="brief-copy-error" role="status">{copyError}</p>}
-        <button type="button" className="brief-note-save" onClick={() => { onNotesChange(note); setSavedNote(true); window.setTimeout(() => setSavedNote(false), 1600) }}>
-          {savedNote ? 'Saved' : 'Save Note'}
-        </button>
-      </section>
-
       <section className="brief-card brief-handoff-card" aria-label="Winner and first selection handoff">
         <div className="brief-card-heading"><h3>Winner + 2026 First Selection</h3><span>Step 1 · Record result</span></div>
         <p className="brief-lock-explanation ui-explanation">Second Pick can grow more valuable later in a Bo5 as Fearless locks away top blind picks.</p>
@@ -309,13 +296,12 @@ export default function BriefView({
           <button type="button" className={winner === 'Blue' ? 'is-selected team-blue' : ''} aria-pressed={winner === 'Blue'} onClick={() => chooseWinner('Blue')}>{blueName} Won G{game}</button>
           <button type="button" className={winner === 'Red' ? 'is-selected team-red' : ''} aria-pressed={winner === 'Red'} onClick={() => chooseWinner('Red')}>{redName} Won G{game}</button>
         </div>
-        {clinched ? <div className="brief-clinch-message" role="status"><strong>Series clinched · {winner === 'Blue' ? blueName : redName} wins {formatName(format)} {projectedWins}–{opposingWins}.</strong>
-          <button type="button" onClick={onStartNewSeries}>Start New Series</button></div>
+        {clinched ? <div className="brief-clinch-message" role="status"><strong>Series clinched · {winner === 'Blue' ? blueName : redName} wins {formatName(format)} {projectedWins}–{opposingWins}.</strong></div>
           : <>
             <div className="brief-handoff-step"><strong>Step 2 · First Selection holder</strong><span>Defaulted to the game loser; change if the series rule or organizer requires it.</span>
               <div role="group" aria-label="First Selection holder">{(['Blue', 'Red'] as const).map((side) => <button type="button" key={side} aria-pressed={holder === side}
                 className={holder === side ? `is-selected team-${side.toLowerCase()}` : ''} onClick={() => { setHolder(side); setChoiceType(''); setHolderChoice(''); setOpponentChoice('') }}>
-                {side} · {side === 'Blue' ? blueName : redName}{winner && side !== winner ? ' · Loser default' : ''}</button>)}</div>
+                {side}{winner && side !== winner ? ' · Loser default' : ''}</button>)}</div>
             </div>
             {holder && <div className="brief-handoff-choice">
               <strong>Step 3 · {holder === 'Blue' ? blueName : redName} chooses one right</strong>
@@ -332,11 +318,6 @@ export default function BriefView({
                 values={choiceType === 'side' ? ['First', 'Second'] : ['Blue', 'Red']} value={opponentChoice}
                 onChange={(value) => setOpponentChoice(value as Side | 'First' | 'Second')} />
             </div>}
-            {nextGameHasDraft && <p className="brief-handoff-warning">Reset G{game + 1} before changing its handoff.</p>}
-            <div className="brief-handoff-actions">
-              <button type="button" disabled={!canHandoff} onClick={() => saveHandoff('prep')}>Save &amp; Go to G{game + 1} Prep →</button>
-              <button type="button" disabled={!canHandoff} onClick={() => saveHandoff('draft')}>Jump to G{game + 1} Draft →</button>
-            </div>
           </>}
       </section>
       <footer className="prep-footer brief-continue-footer">

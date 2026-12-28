@@ -65,7 +65,7 @@ try {
     const roleGames = Object.fromEntries(Object.entries(champion.roleSplits[slice]).map(([role, stats]) => [role, stats.games]))
     return { roleGames, totalChampGames: Object.values(roleGames).reduce((sum, games) => sum + games, 0) }
   }
-  assert.equal(isViableRole({ ...roleStats('Varus', 'all'), slice: 'all', role: 'TOP' }), true, 'Varus secondary role clears 10%')
+  assert.equal(isViableRole({ ...roleStats('Varus', 'all'), slice: 'all', role: 'TOP' }), false, 'Varus secondary role is below 10%')
   assert.equal(isViableRole({ ...roleStats('Ezreal', 'all'), slice: 'all', role: 'TOP' }), false, 'Ezreal secondary role is below 10%')
   assert.equal(isViableRole({ ...roleStats('Rumble', 'y2026'), slice: 'y2026', role: 'JGL' }), false,
     '2026 Rumble secondary role is below 10%')

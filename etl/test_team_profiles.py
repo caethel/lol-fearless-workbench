@@ -1,13 +1,66 @@
+import json
 import math
+import pickle
+
+import zstandard
 
 from etl.build_team_profiles import (
+    CACHE_VERSION,
+    _load_extracted_cache,
     _refresh_cached_tags,
+    _scan_one_series,
     _tag_fight_profiles,
     cluster_kills,
     decompose_target,
     exposure_cell,
     fit_ridge,
 )
+from etl.build_objectives import CompletedGame
+
+
+def test_extraction_recovers_after_clock_spike(tmp_path):
+    game_key = ("series", 1, "game")
+    game = CompletedGame("series", 1, "game", 1, "2026", "blue", "Blue", "Blue",
+                         "red", "Red", "Red", "blue")
+    envelopes = []
+    for sequence, second, backwards, gold in (
+        (1, 2000, False, 10000), (2, 85321, False, 11000),
+        (3, 90000, True, 12000), (4, 2053, False, 13000),
+    ):
+        state = {"id": "game", "clock": {"currentSeconds": second, "ticksBackwards": backwards},
+                 "teams": [{"id": "blue", "netWorth": gold}, {"id": "red", "netWorth": 9000}]}
+        event = {"type": "game-snapshot", "seriesState": {"games": [state]}}
+        envelopes.append(json.dumps({"sequenceNumber": sequence, "events": [event]}))
+    feed = tmp_path / "sample.zst"
+    feed.write_bytes(zstandard.ZstdCompressor().compress(("\n".join(envelopes) + "\n").encode()))
+
+    [row] = _scan_one_series(("series", str(feed), {1}, {game_key: game}, {}))
+
+    assert row["duration_seconds"] == 2053
+    assert row["states"] == [[2000, 10000, 9000], [2053, 13000, 9000]]
+
+
+def test_final_outlier_duration_is_retained_for_filtering(tmp_path):
+    game_key = ("series", 1, "game")
+    game = CompletedGame("series", 1, "game", 1, "2026", "blue", "Blue", "Blue",
+                         "red", "Red", "Red", "blue")
+    state = {"id": "game", "clock": {"currentSeconds": 5401}}
+    event = {"type": "game-snapshot", "seriesState": {"games": [state]}}
+    feed = tmp_path / "sample.zst"
+    feed.write_bytes(zstandard.ZstdCompressor().compress(
+        (json.dumps({"sequenceNumber": 1, "events": [event]}) + "\n").encode()))
+
+    [row] = _scan_one_series(("series", str(feed), {1}, {game_key: game}, {}))
+
+    assert row["duration_seconds"] == 5401
+    assert row["states"] == []
+
+
+def test_old_extraction_cache_is_invalidated(tmp_path):
+    cache = tmp_path / "events.pkl"
+    cache.write_bytes(pickle.dumps({"version": CACHE_VERSION - 1, "fingerprint": "same", "games": []}))
+
+    assert _load_extracted_cache("same", cache) is None
 
 
 def test_fifteen_second_chained_kill_cluster_counts_ace_as_one_fight():

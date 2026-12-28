@@ -1,17 +1,20 @@
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import ChampionPortrait from './ChampionPortrait'
+import JunglerHeatmap from './JunglerHeatmap'
 import InfoTip from './InfoTip'
 import { getFightTagPresentation } from './PassBInsights'
-import { getFightLeagueAverage, getTeamFightProfile, type TeamProfiles } from '../lib/teamProfiles'
+import { getFightLeagueAverage, getTeamFightProfile, normalizeChampionName, type TeamProfiles } from '../lib/teamProfiles'
 import { getDuoDisplay, duoWinRate, hasExpandableDuoSample } from '../lib/duoPresentation'
-import { objectiveLeagueShare, objectiveSlice, type ObjectivePriorityData, type ObjectivePriorityState } from '../lib/objectivePriority'
+import { objectiveControlDelta, objectiveLeagueShare, objectiveSharePercent, objectiveSlice, type ObjectivePriorityData, type ObjectivePriorityState } from '../lib/objectivePriority'
 import { rankSafeOpenersByRole, type BlindRankingRow } from '../lib/blindRanking'
-import type { Champion, GameNumberBucket, Role, Slice3Team, Slice3YearSlice, SliceData, Team, YearSlice } from '../lib/sliceData'
+import { getEnemyBanRows, type EnemyBanKind, type EnemyBanPhase } from '../lib/enemyBans'
+import type { Champion, GameNumberBucket, Role, Side, Slice3Team, SliceData, Team, YearSlice } from '../lib/sliceData'
 
 export type PrepViewProps = {
   data: SliceData | null
   profiles: TeamProfiles | null
+  availableTeams: Team[]
   yearSlice: YearSlice
   blueTeam: Team | null
   redTeam: Team | null
@@ -25,7 +28,24 @@ export type PrepViewProps = {
   lockedChampions?: Record<string, number>
   activeGame: number
   seriesFormat: 1 | 3 | 5
+  setupOpen: boolean
+  setupSelection: MatchSetupConfig['selection']
+  onStartMatchSetup: (config: MatchSetupConfig) => boolean
+  onCancelMatchSetup: () => void
   className?: string
+}
+
+export type MatchSetupConfig = {
+  yourTeamId: string
+  enemyTeamId: string
+  format: 3 | 5
+  yearSlice: YearSlice
+  selection: {
+    holderTeam: 'my' | 'enemy'
+    choiceType: 'side' | 'order'
+    holderChoice: Side | 'First' | 'Second'
+    opponentChoice: 'Blue' | 'Red' | 'First' | 'Second'
+  }
 }
 
 function Tile({ title, lines, tipDetails, children, detail, className = '', explanation, modalTitle, modalHeader, modalClassName = '' }: {
@@ -74,10 +94,10 @@ function Tile({ title, lines, tipDetails, children, detail, className = '', expl
 
 const roles: Role[] = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
 const objectiveRows = [
-  ['baron', 'Baron'],
   ['drake', 'Drake'],
-  ['herald', 'Herald'],
   ['voidgrubs', 'Voidgrubs'],
+  ['herald', 'Herald'],
+  ['baron', 'Baron'],
 ] as const
 const objectiveStates: ObjectivePriorityState[] = ['overall', 'ahead', 'even', 'behind']
 const gameFilters: { key: GameNumberBucket; label: string }[] = [
@@ -87,8 +107,6 @@ const gameFilters: { key: GameNumberBucket; label: string }[] = [
 ]
 const pickKeys = Array.from({ length: 10 }, (_, index) => `P${index + 1}`)
 type ComfortSampleFilter = 'all' | '3' | '5'
-type BanPhase = 'bp1' | 'bp2'
-type BanKind = 'made' | 'faced'
 type SeriesPoolSelection = { label: 'Us' | 'Enemy'; team: Team; role: Role; side: 'Blue' | 'Red' | 'neutral' }
 type SeriesPoolEntry = { key: string; name: string; games: number; wins: number; lockedGame?: number }
 type SafeOpenerMatchup =
@@ -275,14 +293,14 @@ function SeriesPoolDepth({ champions, yearSlice, myTeam, enemyTeam, blueTeam, re
         <header className="series-pool-heading">
           <h2>Series Pool Depth (G2+)</h2>
           <InfoTip metric="Series Pool Depth" lines={[
-            'Each square is a comfort pick in that lane; empty squares were locked in earlier games.',
-            'An amber dot means fewer picks remain than possible games left.',
+            'Each bar shows remaining comfort picks; empty track is locked from earlier games.',
+            'Amber means picks remaining are at or below possible games left.',
           ]} details={[
-            'rolePools[slice] requires ≥ 3 games in All or ≥ 2 in 2026; squares show up to 8 picks plus an overflow count. The detail starts with up to 8 champions per group and can expand.',
+            'rolePools[slice] requires ≥ 3 games in All or ≥ 2 in 2026; the tick marks possible games left. The detail starts with up to 8 champions per group and can expand.',
             'maxGamesLeft = max(1, format − (game − 1)); teams with no sample show —.',
           ]} />
         </header>
-        <p className="ui-explanation coaching-caption series-pool-coach-caption">Each square is one comfort pick in that lane; empty squares are locked from earlier games. An amber dot means fewer picks remain than possible games left.</p>
+        <p className="ui-explanation coaching-caption series-pool-coach-caption">Each bar shows remaining comfort picks; empty track is locked from earlier games. Amber means fewer picks remain than possible games left.</p>
         {poolRows.map(({ label, team }) => {
           const side = !team ? 'neutral' : team.id === blueTeam?.id ? 'Blue' : team.id === redTeam?.id ? 'Red' : 'neutral'
           const hasSample = team ? hasSeriesPoolSample(team, yearSlice) : false
@@ -295,19 +313,19 @@ function SeriesPoolDepth({ champions, yearSlice, myTeam, enemyTeam, blueTeam, re
               const openCount = entries.filter((entry) => entry.lockedGame === undefined).length
               const lockCount = entries.length - openCount
               const tooltip = [
-                `Open: ${entries.filter((entry) => entry.lockedGame === undefined).map((entry) => `${entry.name} (${entry.games}g)`).join(', ') || 'none'}`,
-                `Locked: ${entries.filter((entry) => entry.lockedGame !== undefined).map((entry) => `G${entry.lockedGame}: ${entry.name}`).join(', ') || 'none'}`,
+                `${openCount}/${entries.length} open`,
+                `Burned: ${entries.filter((entry) => entry.lockedGame !== undefined).map((entry) => `G${entry.lockedGame}: ${entry.name}`).join(', ') || 'none'}`,
+                `Remaining: ${entries.filter((entry) => entry.lockedGame === undefined).map((entry) => `${entry.name} (${entry.games}g)`).join(', ') || 'none'}`,
               ].join('\n')
-              return <button type="button" className={`series-pool-role team-${side.toLowerCase()}`} key={role}
+              return <button type="button" className={`series-pool-role is-${label === 'Us' ? 'us' : 'enemy'}${openCount <= maxGamesLeft ? ' is-thin' : ''}`} key={role}
                 title={tooltip} aria-label={`${label}, ${team.name}, ${role}: ${openCount} open and ${lockCount} Fearless locked. ${tooltip}`}
                 onClick={() => { setShowAllPoolEntries(false); setSelection({ label, team, role, side }) }}>
-                <span className="series-pool-role-name">{role}{openCount < maxGamesLeft && <i className="series-pool-thin-dot" aria-label="Thin pool" />}</span>
-                <span className="series-pool-squares" aria-hidden="true">
-                  {entries.slice(0, seriesPoolCap).map((entry) => <i className={`series-pool-square ${entry.lockedGame === undefined ? 'is-open' : 'is-locked'}`}
-                    key={entry.key} />)}
-                  {entries.length > seriesPoolCap && <small>+{entries.length - seriesPoolCap}</small>}
-                  {!entries.length && <small>—</small>}
+                <span className="series-pool-role-name">{role}</span>
+                <span className="series-pool-track" aria-hidden="true">
+                  <i className="series-pool-fill" style={{ width: `${entries.length ? openCount / entries.length * 100 : 0}%` }} />
+                  {entries.length > 0 && <i className="series-pool-tick" style={{ left: `${Math.min(100, maxGamesLeft / entries.length * 100)}%` }} />}
                 </span>
+                <span className="series-pool-count">{openCount}</span>
               </button>
             })}
           </div>
@@ -328,7 +346,8 @@ function SeriesPoolDepth({ champions, yearSlice, myTeam, enemyTeam, blueTeam, re
             <section className="series-pool-detail-group">
               <h3>Locked</h3>
               {lockedEntries.length ? <div className="series-pool-champion-grid">{visiblePoolEntries(lockedEntries).map((entry) => <div className="series-pool-champion is-locked" key={entry.key}>
-                <span className="series-pool-portrait-wrap"><ChampionPortrait name={entry.name} championKey={entry.key} className="series-pool-portrait" />
+                <span className="series-pool-portrait-wrap"><ChampionPortrait name={entry.name} championKey={entry.key}
+                  className="series-pool-portrait portrait-unavailable-slash" />
                   <i>G{entry.lockedGame}</i></span><span className="series-pool-champion-copy"><strong>{entry.name}</strong>
                   <span>WR {percent(entry.wins, entry.games)} · {entry.wins}–{entry.games - entry.wins} · {entry.games}g</span></span>
               </div>)}</div> : <p>No locked role-pool champions.</p>}
@@ -388,7 +407,7 @@ function percent(wins: number, games: number) {
 
 function signedPoints(value: number | null) {
   if (value === null || !Number.isFinite(value)) return '—'
-  return `${value > 0 ? '+' : ''}${value.toFixed(1)} pp`
+  return `${value >= 0 ? '+' : ''}${value.toFixed(1)} pp`
 }
 
 function relativeDelta(value: number | undefined, average: number | undefined) {
@@ -424,19 +443,6 @@ function combineBans(stats: Slice3Team | undefined, made: boolean) {
     merged.set(row.champion_key, { ...row, n: row.n + (current?.n ?? 0) })
   })
   return [...merged.values()].sort((left, right) => right.n - left.n || left.champion_name.localeCompare(right.champion_name))
-}
-
-function leagueBanRate(slice: Slice3YearSlice | undefined, phase: BanPhase, championKey: string) {
-  if (!slice || !Number.isInteger(slice.team_games) || slice.team_games <= 0) return null
-  const teams = Object.values(slice.teams ?? {})
-  const buckets = teams.map((team) => ({ team, bucket: team.bans[`${phase}_faced`] }))
-  const denominator = buckets.reduce((total, { bucket }) => total + bucket.games, 0)
-  if (denominator !== slice.team_games || teams.reduce((total, team) => total + team.games, 0) !== slice.team_games
-    || buckets.some(({ team, bucket }) => bucket.games !== team.games)) return null
-  const count = buckets.reduce((total, { bucket }) => total + bucket.champions
-    .filter((row) => row.champion_key.toLowerCase() === championKey.toLowerCase())
-    .reduce((sum, row) => sum + row.n, 0), 0)
-  return count / denominator
 }
 
 function safeOpenerMatchup(row: BlindRankingRow, enemyTeam: Team | null, enemyStats: Slice3Team | undefined, yearSlice: YearSlice): SafeOpenerMatchup {
@@ -572,8 +578,139 @@ function SafeOpenersDetail({ lanes, analytics }: { lanes: SafeOpenerLane[]; anal
   </div>
 }
 
-export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam, myTeam, enemyTeam,
-  objectivePriority, analytics, bannedChampionKeys, pickedChampionKeys, lockedChampions, activeGame, seriesFormat, className = '' }: PrepViewProps) {
+function MatchSetupCard({ availableTeams, yearSlice, myTeam, enemyTeam, seriesFormat, setupSelection,
+  onStartMatchSetup, onCancelMatchSetup }: {
+  availableTeams: Team[]
+  yearSlice: YearSlice
+  myTeam: Team | null
+  enemyTeam: Team | null
+  seriesFormat: 1 | 3 | 5
+  setupSelection: MatchSetupConfig['selection']
+  onStartMatchSetup: (config: MatchSetupConfig) => boolean
+  onCancelMatchSetup: () => void
+}) {
+  const [draft, setDraft] = useState<MatchSetupConfig>(() => ({
+    yourTeamId: myTeam?.id ?? '',
+    enemyTeamId: enemyTeam?.id ?? '',
+    format: seriesFormat === 5 ? 5 : 3,
+    yearSlice,
+    selection: setupSelection,
+  }))
+  const sampleMyTeam = availableTeams.find((team) => team.name === 'Cloud9 Kia')
+  const sampleEnemyTeam = availableTeams.find((team) => team.name === '100 Thieves')
+  const selectedMyTeam = availableTeams.find((team) => team.id === draft.yourTeamId)
+  const selectedEnemyTeam = availableTeams.find((team) => team.id === draft.enemyTeamId)
+  const canStart = Boolean(draft.yourTeamId && draft.enemyTeamId && draft.yourTeamId !== draft.enemyTeamId)
+  const holderValues = draft.selection.choiceType === 'side' ? ['Blue', 'Red'] as const : ['First', 'Second'] as const
+  const opponentValues = draft.selection.choiceType === 'side' ? ['First', 'Second'] as const : ['Blue', 'Red'] as const
+  const dataSliceHint = [selectedMyTeam, selectedEnemyTeam].filter((team) => team?.gamesPlayedByYear['2026'] === 0)
+    .map((team) => team!.name)
+
+  function changeSelection(selection: Partial<MatchSetupConfig['selection']>) {
+    setDraft((current) => ({ ...current, selection: { ...current.selection, ...selection } }))
+  }
+
+  return <section className="match-setup-card" aria-labelledby="match-setup-title">
+    <header className="match-setup-heading">
+      <span className="prep-toolbar-label">01 · PREP</span>
+      <h2 id="match-setup-title">Match Setup</h2>
+      <p>Choose the matchup and Game 1 rights before opening the scouting board.</p>
+    </header>
+
+    <div className="match-setup-section">
+      <h3>Teams</h3>
+      <div className="match-setup-teams">
+        <label><span>Your Team</span><select aria-label="Your Team" value={draft.yourTeamId}
+          onChange={(event) => setDraft((current) => ({ ...current, yourTeamId: event.target.value }))}>
+          <option value="">Select your team</option>
+          {availableTeams.filter((team) => team.id !== draft.enemyTeamId).map((team) => <option value={team.id} key={team.id}>{team.name}</option>)}
+        </select></label>
+        <strong className="match-setup-versus">VS</strong>
+        <label><span>Enemy Team</span><select aria-label="Enemy Team" value={draft.enemyTeamId}
+          onChange={(event) => setDraft((current) => ({ ...current, enemyTeamId: event.target.value }))}>
+          <option value="">Select enemy team</option>
+          {availableTeams.filter((team) => team.id !== draft.yourTeamId).map((team) => <option value={team.id} key={team.id}>{team.name}</option>)}
+        </select></label>
+        <button type="button" className="match-setup-swap" aria-label="Swap selected teams" title="Swap selected teams"
+          disabled={!draft.yourTeamId || !draft.enemyTeamId}
+          onClick={() => setDraft((current) => ({ ...current, yourTeamId: current.enemyTeamId, enemyTeamId: current.yourTeamId }))}>Swap</button>
+      </div>
+      {dataSliceHint.length > 0 && <p className="match-setup-data-hint" role="status">
+        No 2026 games for {dataSliceHint.join(' and ')}; 2026 Only remains available.
+      </p>}
+    </div>
+
+    <div className="match-setup-section">
+      <h3>Series Format</h3>
+      <div className="match-setup-format" role="group" aria-label="Series format">
+        {([3, 5] as const).map((format) => <button type="button" key={format} aria-pressed={draft.format === format}
+          className={draft.format === format ? 'is-selected' : ''}
+          onClick={() => setDraft((current) => ({ ...current, format }))}>Bo{format}</button>)}
+      </div>
+    </div>
+
+    <div className="match-setup-section">
+      <h3>Game 1 · 2026 First Selection</h3>
+      <div className="match-setup-rights">
+        <fieldset>
+          <legend>First Selection holder</legend>
+          {([{ value: 'my', label: 'My Team' }, { value: 'enemy', label: 'Enemy' }] as const).map(({ value, label }) => <button type="button" key={value}
+            aria-pressed={draft.selection.holderTeam === value} className={draft.selection.holderTeam === value ? 'is-selected' : ''}
+            onClick={() => changeSelection({ holderTeam: value })}>{label}</button>)}
+        </fieldset>
+        <fieldset>
+          <legend>Holder chooses</legend>
+          {([{ value: 'side', label: 'Blue / Red Side' }, { value: 'order', label: 'First / Second Pick' }] as const).map(({ value, label }) => <button type="button" key={value}
+            aria-pressed={draft.selection.choiceType === value} className={draft.selection.choiceType === value ? 'is-selected' : ''}
+            onClick={() => setDraft((current) => ({ ...current, selection: {
+              ...current.selection,
+              choiceType: value,
+              holderChoice: value === 'side' ? 'Blue' : 'First',
+              opponentChoice: value === 'side' ? 'First' : 'Blue',
+            } }))}>{label}</button>)}
+        </fieldset>
+        <fieldset>
+          <legend>{draft.selection.holderTeam === 'my' ? 'My Team' : 'Enemy'} chooses {draft.selection.choiceType === 'side' ? 'side' : 'pick order'}</legend>
+          {holderValues.map((value) => <button type="button" key={value} aria-pressed={draft.selection.holderChoice === value}
+            className={draft.selection.holderChoice === value ? 'is-selected' : ''}
+            onClick={() => changeSelection({ holderChoice: value })}>{value}</button>)}
+        </fieldset>
+        <fieldset>
+          <legend>{draft.selection.holderTeam === 'my' ? 'Enemy' : 'My Team'} chooses remaining {draft.selection.choiceType === 'side' ? 'pick order' : 'side'}</legend>
+          {opponentValues.map((value) => <button type="button" key={value} aria-pressed={draft.selection.opponentChoice === value}
+            className={draft.selection.opponentChoice === value ? 'is-selected' : ''}
+            onClick={() => changeSelection({ opponentChoice: value })}>{value}</button>)}
+        </fieldset>
+      </div>
+    </div>
+
+    <div className="match-setup-section">
+      <h3>Data Slice</h3>
+      <div className="match-setup-format" role="group" aria-label="Data slice">
+        {([{ key: 'y2026', label: '2026 Only' }, { key: 'all', label: 'All (25–26)' }] as const).map(({ key, label }) => <button type="button" key={key}
+          aria-pressed={draft.yearSlice === key} className={draft.yearSlice === key ? 'is-selected' : ''}
+          onClick={() => setDraft((current) => ({ ...current, yearSlice: key }))}>{label}</button>)}
+      </div>
+    </div>
+
+    <footer className="match-setup-actions">
+      <div>{sampleMyTeam && sampleEnemyTeam && <button type="button" className="match-setup-sample"
+        onClick={() => setDraft((current) => ({ ...current, yourTeamId: sampleMyTeam.id, enemyTeamId: sampleEnemyTeam.id }))}>
+        Load sample: Cloud9 Kia vs. 100 Thieves
+      </button>}</div>
+      <div className="match-setup-primary-actions">
+        {myTeam && enemyTeam && <button type="button" className="match-setup-cancel" onClick={onCancelMatchSetup}>Cancel</button>}
+        <button type="button" className="match-setup-start" disabled={!canStart} onClick={() => onStartMatchSetup(draft)}>
+          Start Series Prep →
+        </button>
+      </div>
+    </footer>
+  </section>
+}
+
+export default function PrepView({ data, profiles, availableTeams, yearSlice, blueTeam, redTeam, myTeam, enemyTeam,
+  objectivePriority, analytics, bannedChampionKeys, pickedChampionKeys, lockedChampions, activeGame, seriesFormat,
+  setupOpen, setupSelection, onStartMatchSetup, onCancelMatchSetup, className = '' }: PrepViewProps) {
   const [showLowDuos, setShowLowDuos] = useState(false)
   const [showMoreDuos, setShowMoreDuos] = useState(false)
   const [pickFilter, setPickFilter] = useState<GameNumberBucket>('all_games')
@@ -581,8 +718,9 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
   const [comfortRole, setComfortRole] = useState<Role>('TOP')
   const [comfortVisibleCount, setComfortVisibleCount] = useState(6)
   const [banTeamSide, setBanTeamSide] = useState<'Blue' | 'Red' | null>(null)
-  const [banKind, setBanKind] = useState<BanKind>('faced')
+  const [banKind, setBanKind] = useState<EnemyBanKind>('faced')
   const [sortBansByLift, setSortBansByLift] = useState(false)
+  const [banPhase, setBanPhase] = useState<EnemyBanPhase>('all')
   const [showMoreBans, setShowMoreBans] = useState(false)
   const teams = [{ side: 'Blue' as const, team: blueTeam }, { side: 'Red' as const, team: redTeam }]
   const championNames = new Map((data?.champions ?? []).map((champion) => [champion.key, champion.name]))
@@ -591,6 +729,8 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
   const objectiveData = objectiveSlice(objectivePriority, yearSlice)
   const enemyStats = enemyTeam ? yearData?.teams[enemyTeam.id] : undefined
   const enemySliceGames = enemyStats?.games ?? 0
+  const incompleteBanGames = yearData?.incomplete_ban_games
+  const banPhaseLabel = banPhase === 'all' ? 'All' : banPhase.toUpperCase()
   const selectedBanSide = banTeamSide ?? (enemyTeam?.id === blueTeam?.id ? 'Blue' : 'Red')
   const selectedBanTeam = teams.find(({ side }) => side === selectedBanSide)?.team ?? null
   const selectedBanStats = selectedBanTeam ? yearData?.teams[selectedBanTeam.id] : undefined
@@ -614,8 +754,11 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
   const duoFloor = 6
   const enemyDuoDisplay = getDuoDisplay(verifiedDuos(enemyStats), false, duoFloor)
   const enemyDuos = enemyDuoDisplay.rows.slice(0, 3)
-  const bansMade = combineBans(enemyStats, true).slice(0, 3)
-  const bansFaced = combineBans(enemyStats, false).slice(0, 3)
+  const duoLock = (a: string, b: string) => Object.entries(lockedChampions ?? {})
+    .filter(([key]) => [a, b].some((champion) => normalizeChampionName(champion) === normalizeChampionName(key)))
+    .map(([key, game]) => `${key} G${game}`).join(', ')
+  const bansMade = getEnemyBanRows(enemyStats, yearData, 'made', banPhase).slice(0, 3)
+  const bansFaced = getEnemyBanRows(enemyStats, yearData, 'faced', banPhase).slice(0, 3)
   const selectedPickTeam = (team: Team | null) => team ? yearData?.teams[team.id] : undefined
   const matchupLeague = (side: 'Blue' | 'Red') => {
     const records = data?.teams.map((team) => team.matchupRecord?.[yearSlice]?.sides[side]).filter((record) => record && record.games > 0) ?? []
@@ -626,14 +769,19 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
   const objectiveTeam = (team: Team | null, key: string) => team ? objectiveData?.teams[team.id]?.objectives[key] : undefined
   const objectiveCell = (team: Team | null, key: string, state: ObjectivePriorityState) => {
     const stats = objectiveTeam(team, key)?.[state]
-    const share = stats && stats.opps ? stats.takes / stats.opps : null
+    const share = stats && stats.opps > 0 ? objectiveSharePercent(stats) : null
     const baseline = objectiveLeagueShare(objectiveData, key, state)
-    const delta = share !== null && baseline !== null ? (share - baseline) * 100 : null
-    if (!stats || stats.opps < 5) return <div className="objective-cell is-sparse">&lt;5 opps</div>
+    const delta = share === null ? null : objectiveControlDelta(stats, baseline)
+    const tone = delta === null ? 'even' : delta > 1.5 ? 'above' : delta < -1.5 ? 'below' : 'even'
+    const sparse = !!stats && stats.opps > 0 && (stats.opps < 5 || stats.insufficient_sample)
     return (
-      <div className="objective-cell">
-        <div className="objective-cell-values"><strong>{((share ?? 0) * 100).toFixed(0)}%</strong><span>{signedPoints(delta)}</span></div>
-        <div className="objective-mini-bar"><span style={{ width: `${Math.min(100, Math.max(0, (share ?? 0) * 100))}%` }} /></div>
+      <div className={`objective-deviation-cell is-${tone}${sparse ? ' is-sparse' : ''}`}
+        title={`${stats ? `${stats.takes}/${stats.opps} takes · ` : ''}${sparse ? 'Low sample · ' : ''}League average ${baseline === null ? 'unavailable' : `${baseline.toFixed(1)}%`}`}>
+        <div className="objective-mini-bar" aria-hidden="true">
+          {delta !== null && <span className={`objective-bar-fill ${delta < 0 ? 'is-left' : 'is-right'}`} style={{ width: `${Math.min(100, Math.abs(delta) / 20 * 100) / 2}%` }} />}
+          <span className="objective-bar-marker" />
+        </div>
+        <div className="objective-cell-values"><strong>{share === null ? '—' : `${share.toFixed(1)}%`}</strong>{share !== null && <span>{signedPoints(delta)}</span>}</div>
       </div>
     )
   }
@@ -660,6 +808,13 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
       )
     })}</div>
   )
+  const renderBanPhaseSelector = (ariaLabel: string) => <div className="prep-segmented ban-phase-selector" role="group" aria-label={ariaLabel}>
+    {(['all', 'bp1', 'bp2'] as const).map((phase) => <button type="button" key={phase} aria-pressed={banPhase === phase}
+      className={banPhase === phase ? 'is-selected' : ''} onClick={() => { setBanPhase(phase); setShowMoreBans(false) }}>
+      {phase === 'all' ? 'All' : phase.toUpperCase()}
+    </button>)}
+  </div>
+  const selectedBanRows = getEnemyBanRows(selectedBanStats, yearData, banKind, banPhase, sortBansByLift)
   const banDetails = (
     <div className="ban-detail-wrap">
       <div className="ban-detail-toolbar">
@@ -673,51 +828,35 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
             {kind === 'made' ? 'Made' : 'Faced'}
           </button>)}
         </div>
-        {banKind === 'faced' && <div className="prep-segmented" role="group" aria-label="Sort faced bans">
+        {renderBanPhaseSelector('Ban phase')}
+        <div className="prep-segmented" role="group" aria-label="Sort enemy bans">
           {([{ value: false, label: 'By %' }, { value: true, label: 'By Lift' }] as const).map(({ value, label }) => <button type="button" key={label}
             aria-pressed={sortBansByLift === value} className={sortBansByLift === value ? 'is-selected' : ''}
             onClick={() => setSortBansByLift(value)}>{label}</button>)}
-        </div>}
-        {(['bp1', 'bp2'] as const).some((phase) => (selectedBanStats?.bans[`${phase}_${banKind}`]?.champions.length ?? 0) > 8)
+        </div>
+        {selectedBanRows.length > 8
           && <button className="prep-subtle-toggle" type="button" aria-pressed={showMoreBans}
             onClick={() => setShowMoreBans((value) => !value)}>{showMoreBans ? 'Show less' : 'Show more'}</button>}
       </div>
       {!selectedBanTeam || !selectedBanStats ? <p className="prep-empty">Ban data unavailable for this team and slice.</p> : <>
-        <h3 className={`team-${selectedBanSide.toLowerCase()}`}>{selectedBanSide} · {selectedBanTeam.name} · {yearSlice === 'y2026' ? '2026' : 'All (25–26)'}</h3>
-        <div className="ban-detail-grid">{(['bp1', 'bp2'] as const).map((phase) => {
-          const bucket = selectedBanStats.bans[`${phase}_${banKind}`]
-          const rows = bucket.champions.map((row) => ({
-            ...row,
-            rate: bucket.games ? row.n / bucket.games : null,
-            average: banKind === 'faced' ? leagueBanRate(yearData, phase, row.champion_key) : null,
-          })).sort((left, right) => {
-            const leftLift = left.rate !== null && left.average !== null ? left.rate - left.average : null
-            const rightLift = right.rate !== null && right.average !== null ? right.rate - right.average : null
-            return banKind === 'faced' && sortBansByLift && leftLift !== null && rightLift !== null && leftLift !== rightLift
-              ? rightLift - leftLift
-              : right.n - left.n || left.champion_name.localeCompare(right.champion_name)
-          })
-          return <section className="ban-phase" key={phase}>
-            <h4>{phase.toUpperCase()} {banKind === 'made' ? 'Made' : 'Faced'}</h4>
-            {rows.length ? rows.slice(0, showMoreBans ? rows.length : 8).map((row) => {
-              const teamRate = row.rate === null ? '—' : `${(row.rate * 100).toFixed(1)}%`
-              const averageRate = row.average === null ? null : `${(row.average * 100).toFixed(1)}%`
-              const lift = row.rate !== null && row.average !== null ? (row.rate - row.average) * 100 : null
-              const title = banKind === 'faced'
-                ? averageRate === null ? 'League average unavailable: slice team_games is missing or phase bucket totals are inconsistent.'
-                  : `Team ${teamRate} (${row.n}/${bucket.games}) vs. League ${averageRate}`
-                : `${teamRate} (${row.n}/${bucket.games}) of ${selectedBanTeam.name}'s ${phase.toUpperCase()} bans`
-              return <div className="ban-detail-row" key={row.champion_key}>
-                <ChampionPortrait name={row.champion_name} championKey={row.champion_key} className="prep-detail-portrait" />
-                <span className="prep-detail-copy"><strong>{row.champion_name}</strong>
-                  <span title={title}>{teamRate} ({row.n}/{bucket.games})</span>
-                  {banKind === 'faced' && <span className={`ban-lift ${lift === null ? 'is-unavailable' : lift > 0 ? 'is-positive' : lift < 0 ? 'is-negative' : ''}`}
-                    title={title}>{lift === null ? 'Lift unavailable' : `Lift ${lift > 0 ? '+' : ''}${lift.toFixed(1)} pp vs avg`}</span>}
-                </span>
-              </div>
-            }) : <p className="prep-empty">No bans recorded.</p>}
-          </section>
-        })}</div>
+        <p className="ban-detail-subtitle">{banPhaseLabel} · {sortBansByLift ? 'By Lift' : 'By % (rate/count descending)'} · Lift vs league</p>
+        <div className="ban-detail-grid"><section className="ban-phase">
+          <h4>{banPhaseLabel} {banKind === 'made' ? 'Made' : 'Faced'}</h4>
+          {selectedBanRows.length ? selectedBanRows.slice(0, showMoreBans ? selectedBanRows.length : 8).map((row) => {
+            const teamRate = row.rate === null ? '—' : `${(row.rate * 100).toFixed(1)}%`
+            const averageRate = row.average === null ? null : `${(row.average * 100).toFixed(1)}%`
+            const title = averageRate === null ? 'League average unavailable: slice team_games is missing or phase bucket totals are inconsistent.'
+              : `Team ${teamRate} (${row.n}/${row.games}) vs. League ${averageRate}; Lift ${row.lift === null ? 'unavailable' : `${row.lift > 0 ? '+' : ''}${row.lift.toFixed(1)} pp`}`
+            return <div className="ban-detail-row" key={row.champion_key}>
+              <ChampionPortrait name={row.champion_name} championKey={row.champion_key} className="prep-detail-portrait" />
+              <span className="prep-detail-copy"><strong>{row.champion_name}</strong>
+                <span title={title}>{teamRate} ({row.n}/{row.games})</span>
+                <span className={`ban-lift ${row.lift === null ? 'is-unavailable' : row.lift > 0 ? 'is-positive' : row.lift < 0 ? 'is-negative' : ''}`}
+                  title={title}>{row.lift === null ? 'Lift unavailable' : `Lift ${row.lift > 0 ? '+' : ''}${row.lift.toFixed(1)} pp vs avg`}</span>
+              </span>
+            </div>
+          }) : <p className="prep-empty">No bans recorded.</p>}
+        </section></div>
       </>}
     </div>
   )
@@ -743,14 +882,15 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
               const rows = duoDisplay.rows.filter((duo) => duo.category === category).slice(0, showMoreDuos ? 5 : 3)
               return <div className="duo-detail-group" key={category}>
                 <h4>{category}</h4>
-                {rows.length ? <div className="duo-detail-grid">{rows.map((duo) => <article className="duo-detail-row" key={`${category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}>
+                {rows.length ? <div className="duo-detail-grid">{rows.map((duo) => <article className="duo-detail-row" key={`${category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}
+                  title={duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key) ? `Fearless locked: ${duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key)}` : undefined}>
                   <span className="duo-detail-portraits">
                     <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key} className="prep-detail-portrait" />
                     <ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key} className="prep-detail-portrait" />
                   </span>
                   <span className="prep-detail-copy"><strong>{duo.champion_a.champion_name} + {duo.champion_b.champion_name}</strong>
                     <span>{(duoWinRate(duo) * 100).toFixed(0)}% · {duo.wins}–{duo.games - duo.wins} · {duo.games}g</span>
-                    {duo.games < duoFloor && <small>Low sample</small>}</span>
+                    {duo.games < duoFloor && <small>Low sample</small>}{duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key) && <small>Locked</small>}</span>
                 </article>)}</div> : <p className="prep-empty">No verified pairs at this sample floor.</p>}
               </div>
             })}
@@ -765,12 +905,10 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
         <h3 className={`team-${side.toLowerCase()}`}>{side} · {team?.name ?? 'Select a team'}</h3>
         {!team ? <p className="prep-empty">Choose a team to view objective priority.</p> : !objectiveData?.teams[team.id] ? <p className="prep-empty">No objective-priority data for this team in this slice.</p> : (
           <div className="objective-detail-table">
-            <div className="objective-detail-head"><span>Objective</span>{objectiveStates.map((state) => <span key={state}>{state}</span>)}</div>
             {objectiveRows.map(([key, label]) => <div className="objective-detail-row" key={key}>
-              <strong>{label}</strong>{objectiveStates.map((state) => {
-                const stats = objectiveTeam(team, key)?.[state]
-                return <span key={state}>{stats ? `${stats.takes}/${stats.opps} · ${stats.opps ? ((stats.takes / stats.opps) * 100).toFixed(1) : '—'}%` : '—'}</span>
-              })}
+              <strong>{label}</strong>{objectiveStates.map((state) => <div className="objective-state-row" key={state}>
+                <span>{state}</span>{objectiveCell(team, key, state)}
+              </div>)}
               <small>Takes per game: {objectiveTeam(team, key)?.overall?.takes_per_game?.toFixed(2) ?? '—'}</small>
             </div>)}
           </div>
@@ -819,7 +957,8 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
                 const delta = championWinRate !== null && teamWinRate !== null ? (championWinRate - teamWinRate) * 100 : null
                 return <div className={`comfort-detail-row ${lockedGame !== undefined ? 'is-locked' : ''}`} key={row.key}>
                   <span className="comfort-detail-portrait-wrap">
-                    <ChampionPortrait name={row.name} championKey={row.key} className="prep-detail-portrait comfort-detail-portrait" />
+                    <ChampionPortrait name={row.name} championKey={row.key}
+                      className={`prep-detail-portrait comfort-detail-portrait ${lockedGame !== undefined ? 'portrait-unavailable-slash' : ''}`} />
                     {lockedGame !== undefined && <span className="comfort-lock-badge">G{lockedGame}</span>}
                   </span>
                   <span className="comfort-detail-copy"><strong className="comfort-detail-name">{row.name}</strong>
@@ -839,19 +978,22 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
 
   return (
     <div className="prep-view-stack">
+      {setupOpen ? <MatchSetupCard availableTeams={availableTeams} yearSlice={yearSlice} myTeam={myTeam} enemyTeam={enemyTeam}
+        seriesFormat={seriesFormat} setupSelection={setupSelection} onStartMatchSetup={onStartMatchSetup}
+        onCancelMatchSetup={onCancelMatchSetup} /> : <>
       <SeriesPoolDepth champions={data?.champions ?? []} yearSlice={yearSlice} myTeam={myTeam} enemyTeam={enemyTeam}
         blueTeam={blueTeam} redTeam={redTeam} lockedChampions={lockedChampions ?? {}} bannedChampionKeys={bannedChampionKeys}
         pickedChampionKeys={pickedChampionKeys} activeGame={activeGame} seriesFormat={seriesFormat} />
       <div className={`prep prep-bento ${className}`} data-enemy-of={myTeam?.name ?? undefined}>
       <Tile title="Fight Tendency" className="bento-fight" lines={[
-        'Overall team tendencies compared with the league in the selected year slice; not a readout of the current draft.',
+        'Overall team style compared with the league in the selected year slice; not a draft-specific prediction.',
         'These are descriptive team tendencies, not isolated player skill.',
       ]} tipDetails={[
         'Kills within 15 seconds are clustered into one engagement; rates are fights per 10 minutes of exposure, with fewer than 20 exposure minutes marked insufficient.',
         'Pace compares (team rate − league rate) / league rate for pre-15 and post-15; a difference within 3 percentage points is Balanced Pace.',
         'Ahead and behind mean more than 1,000 gold ahead or behind. Fight pace reflects both teams and their draft identities.',
-      ]} explanation="Compares fight pace and ahead/behind tendencies vs. the average pro team in the active slice." detail={fightDetails}>
-        <p className="prep-scope-caption">OVERALL TEAM TENDENCY · NOT THE CURRENT DRAFT</p>
+      ]} explanation="Describes overall team style and fight pace vs. the active-slice league; not a draft-specific prediction." detail={fightDetails}>
+        <p className="prep-scope-caption">OVERALL TEAM STYLE · NOT A DRAFT-SPECIFIC PREDICTION</p>
         <table className="fight-compare-table">
           <thead><tr><th>Team</th><th>More Aggressive In</th><th>When Ahead</th><th>When Behind</th></tr></thead>
           <tbody>{teams.map(({ side, team }) => {
@@ -879,27 +1021,49 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
         </table>
       </Tile>
 
+      <JunglerHeatmap blueTeamId={blueTeam?.id ?? '__prep_blue__'} redTeamId={redTeam?.id ?? '__prep_red__'}
+        myTeamId={myTeam?.id ?? ''} blueTeamName={blueTeam?.name ?? 'Blue'} redTeamName={redTeam?.name ?? 'Red'}
+        yearSlice={yearSlice} />
+
       <Tile title="Enemy Bans" className="bento-bans" lines={[
         'Made bans are champions this team bans; Faced bans are champions opponents ban from this team.',
-        'Faced-ban lift is the team’s phase-specific ban rate minus the league rate in the active year slice.',
+        'Both compact previews share the All / BP1 / BP2 phase selector and sort by rate/count descending; every row includes lift vs. league.',
+        'The modal keeps the selected phase in sync and offers By % / By Lift sorting for both Made and Faced bans.',
       ]} tipDetails={[
-        'Team ban rate = champion bans / that team phase bucket games. League ban rate = summed champion bans across teams / summed phase bucket games for slice3.all or slice3.y2026; the denominator is checked against slice.team_games and summed team.games.',
+        'All rate = champion BP1 + BP2 bans / that team’s games; its league baseline uses league BP1 + BP2 bans / league team_games. BP1 and BP2 rates use their respective bucket.games for both team and league.',
         'Lift (pp) = team ban rate − league ban rate. A positive lift can reveal a respect ban beyond a broadly popular meta ban; near-zero lift is closer to generic meta pressure.',
-        'If the active slice league denominator is missing or inconsistent, lift is shown as unavailable rather than estimated. Faced bans sort by % or by lift; BP1/BP2 buckets show the top 8 with Show more.',
-        'The preview combines BP1 and BP2; there is no lane split or inferred Blue/Red ban split.',
-      ]} explanation="Most Banned = who they ban away; Most Faced = who opponents keep banning from them." detail={banDetails}>
+        'If active-slice team_games or phase bucket totals are inconsistent, lift is unavailable. By % sorts by rate, then count; By Lift sorts by lift, then rate and count.',
+        `slice3.incomplete_ban_games: ${incompleteBanGames ?? 'unavailable'} games in the active slice have incomplete ban data, so observed ban totals may be understated.`,
+        'Enemy Bans portraits remain full-color; bans are not lane-split or separated by Blue/Red.',
+      ]} explanation={`${banPhaseLabel} · By % (rate/count descending); lift vs. league is shown for every row.`} detail={banDetails}>
         {!enemyTeam ? <p className="prep-empty">Choose your team to see the enemy bans.</p> : !enemyStats ? <p className="prep-empty">No ban data for {enemyTeam.name} in this slice.</p> : (
           <>
             <div className="enemy-card-label">Enemy · {enemyTeam.name}</div>
-            <div className="ban-preview-columns">{[
-              { label: 'Most Banned', rows: bansMade }, { label: 'Most Faced', rows: bansFaced },
-            ].map(({ label, rows }) => <section key={label}>
-              <h3>{label}</h3>
-              {rows.length ? rows.map((row) => <div className="ban-preview-row" key={row.champion_key}>
-                <ChampionPortrait name={row.champion_name} championKey={row.champion_key} className="slice3-ban-portrait" />
-                <span>{row.champion_name}</span><b>{(row.n / Math.max(1, enemyStats.games) * 100).toFixed(0)}%</b>
-              </div>) : <p className="prep-empty">No bans.</p>}
-            </section>)}</div>
+            {renderBanPhaseSelector('Enemy Bans compact phase')}
+            <div className="ban-preview-columns">
+              <section>
+                <h3>Most Banned · {banPhaseLabel} · By %</h3>
+                {bansMade.length ? bansMade.map((row) => <div className="ban-preview-row" key={row.champion_key}>
+                  <ChampionPortrait name={row.champion_name} championKey={row.champion_key} className="slice3-ban-portrait" />
+                  <span className="ban-preview-copy"><strong>{row.champion_name}</strong>
+                    <small>{row.rate === null ? '—' : `${(row.rate * 100).toFixed(1)}%`} · {row.n}/{row.games}</small></span>
+                  <b className={`ban-preview-lift ${row.lift === null ? 'is-unavailable' : row.lift > 0 ? 'is-positive' : row.lift < 0 ? 'is-negative' : ''}`}>
+                    {row.lift === null ? 'Lift —' : `${row.lift > 0 ? '+' : ''}${row.lift.toFixed(1)} pp`}
+                  </b>
+                </div>) : <p className="prep-empty">No bans.</p>}
+              </section>
+              <section>
+                <h3>Most Faced · {banPhaseLabel} · By %</h3>
+                {bansFaced.length ? bansFaced.map((row) => <div className="ban-preview-row" key={row.champion_key}>
+                  <ChampionPortrait name={row.champion_name} championKey={row.champion_key} className="slice3-ban-portrait" />
+                  <span className="ban-preview-copy"><strong>{row.champion_name}</strong>
+                    <small>{row.rate === null ? '—' : `${(row.rate * 100).toFixed(1)}%`} · {row.n}/{row.games}</small></span>
+                  <b className={`ban-preview-lift ${row.lift === null ? 'is-unavailable' : row.lift > 0 ? 'is-positive' : row.lift < 0 ? 'is-negative' : ''}`}>
+                    {row.lift === null ? 'Lift —' : `${row.lift > 0 ? '+' : ''}${row.lift.toFixed(1)} pp`}
+                  </b>
+                </div>) : <p className="prep-empty">No bans.</p>}
+              </section>
+            </div>
           </>
         )}
       </Tile>
@@ -938,10 +1102,11 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
         {!enemyTeam ? <p className="prep-empty">Choose your team to see enemy duos.</p> : !enemyStats || enemyStats.games === 0 ? <p className="prep-empty">No enemy duo sample in {yearSlice === 'y2026' ? '2026' : 'this slice'}.</p> : enemyDuos.length ? (
           <>
             <div className="enemy-card-label">Enemy · {enemyTeam.name}{enemyDuoDisplay.fallback && <small> · Fallback: ≥2g</small>}</div>
-            {enemyDuos.map((duo) => <div className="duo-preview-row" key={`${duo.category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}>
+            {enemyDuos.map((duo) => <div className="duo-preview-row" key={`${duo.category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}
+              title={duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key) ? `Fearless locked: ${duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key)}` : undefined}>
               <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key} className="slice3-duo-portrait" />
               <ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key} className="slice3-duo-portrait" />
-              <span>{duo.champion_a.champion_name} + {duo.champion_b.champion_name}<small>{duo.category}</small></span>
+              <span>{duo.champion_a.champion_name} + {duo.champion_b.champion_name}<small>{duo.category}{duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key) && ' · Locked'}</small></span>
               <b>{(duoWinRate(duo) * 100).toFixed(0)}%<small>({duo.wins}–{duo.games - duo.wins} · {duo.games}g)</small></b>
               {duo.games < duoFloor && <em>Low sample</em>}
             </div>)}
@@ -949,24 +1114,26 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
         ) : <p className="prep-empty">No verified pairs at 2+ games.</p>}
       </Tile>
 
-      <Tile title="Neutral Priority" className="bento-objectives" lines={[
-        'Trade priority across Drake versus Grubs/Herald control; Baron is tracked separately.',
-        'These are overall team objective takes in the active slice, not a live draft prediction.',
+      <Tile title="Objectives Secured" className="bento-objectives" lines={[
+        'Out of all recorded kills of each objective in this team’s games, bars pull right when they took more than the average pro team in the same game state, and left when they took less. Click Details to split Ahead, Even, and Behind. Cross-map trade scores are intentionally omitted because we tested them across seasons and they did not hold up.',
       ]} tipDetails={[
-        'Control share = takes / opportunities; fewer than 5 opportunities is shown as <5 opps in the preview.',
-        'League baselines use summed takes / opportunities across teams in the selected slice and state. Details also show the even state and raw counts.',
-        'Use Drake and Grubs/Herald control as the neutral-trade comparison; Baron has its own row.',
-        '2026 Baron timing is 20:00; Atakhan is intentionally excluded after its removal in Patch 26.1.',
-      ]} explanation="Overall team neutral-trade priorities and Baron control versus the active-slice league baseline." detail={objectiveDetails}>
-        <p className="prep-scope-caption">NEUTRAL TRADE FRAME · DRAKE VS. GRUBS/HERALD · BARON SEPARATE</p>
-        {!enemyTeam ? <p className="prep-empty">Choose your team to see enemy objective priorities.</p> : !objectiveData?.teams[enemyTeam.id] ? <p className="prep-empty">No objective data for {enemyTeam.name} in this slice.</p> : (
+        'Delta = team share_pct − same-state league average share_pct; share = takes / opps. Opps are recorded objective kills, not all possible spawns; the delta from 50 is never used. Atakhan is excluded after its Patch 26.1 removal.',
+        'Tradeoff audit: 1,697 games: 2025 = 1,253 / 37 teams; 2026 = 444 / 24 teams.',
+        '≤120s Drake ↔ Grubs cross-map trade splits are intentionally omitted: preference failed to replicate 2025→2026 (r = −0.130, ρ = −0.128; 16 orgs). Drake ↔ Herald (1.08×, p = .395 in 2025) and Drake ↔ Baron (0.75× / 1.03×) sit near binomial noise; Soul Point splits have medians of 1.5–5 trades/team.',
+        'Even-gold (±1,000g) Drake − Grubs skew vanished (r = 0.040; 17 orgs). 2026 Even Grubs: 2.64× per kill vs. 1.32× per wave, p = .119.',
+        'Voidgrub kills correlate within a 3-grub wave; individual kills are not independent opportunities.',
+        'Only overall Drake − Grubs control skew stayed moderately stable (r = 0.562, ρ = 0.512; 17 orgs), reflecting overall map control rather than deliberate trade preference.',
+        '2026 timing: 5:00 Drake, single 8:00 Grub wave, 15:00 Herald, 20:00 Baron.',
+      ]} detail={objectiveDetails}>
+        {!enemyTeam ? <p className="prep-empty">Choose your team to see objective control.</p> : !objectiveData?.teams[enemyTeam.id] ? <p className="prep-empty">No objective data for {enemyTeam.name} in this slice.</p> : (
           <>
             <div className="enemy-card-label">Enemy · {enemyTeam.name}</div>
+            <p className="ui-explanation coaching-caption">Of all recorded kills in their games, % this team took vs. league avg. Cross-map trade habits didn't repeat across 2025–2026, so this shows totals taken — not trade preferences.</p>
             <div className="objective-matrix">
-              <div className="objective-matrix-head"><span>Objective</span><span>Overall</span><span>Ahead</span><span>Behind</span></div>
               {objectiveRows.map(([key, label]) => <div className="objective-matrix-row" key={key}>
-                <strong>{label}</strong>{(['overall', 'ahead', 'behind'] as const).map((state) => <Fragment key={state}>{objectiveCell(enemyTeam, key, state)}</Fragment>)}
+                <strong>{label}</strong>{objectiveCell(enemyTeam, key, 'overall')}
               </div>)}
+              <div className="objective-matrix-head">All game states · 0 = league avg (±20 pp)</div>
             </div>
           </>
         )}
@@ -1056,7 +1223,8 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
                   return <div className={`comfort-preview-pick ${lowSample ? 'is-low-sample' : ''} ${lockedGame !== undefined ? 'is-locked' : ''}`}
                     key={row.key} title={tooltip} aria-label={tooltip}>
                     <span className="comfort-preview-portrait-wrap">
-                      <ChampionPortrait name={row.name} championKey={row.key} className="comfort-preview-portrait" title={tooltip} />
+                      <ChampionPortrait name={row.name} championKey={row.key}
+                        className={`comfort-preview-portrait ${lockedGame !== undefined ? 'portrait-unavailable-slash' : ''}`} title={tooltip} />
                       {lockedGame !== undefined && <span className="comfort-lock-badge">G{lockedGame}</span>}
                     </span>
                     <span className="comfort-preview-record">{row.wins}–{row.games - row.wins} · {comfortPercent(row.games ? row.wins / row.games : null)}</span>
@@ -1083,6 +1251,7 @@ export default function PrepView({ data, profiles, yearSlice, blueTeam, redTeam,
         <PickOrderRows team={enemyTeam} yearSlice={yearSlice} filter={pickFilter} />
       </Tile>
       </div>
+      </>}
     </div>
   )
 }
