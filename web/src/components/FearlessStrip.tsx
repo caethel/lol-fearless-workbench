@@ -34,24 +34,24 @@ export default function FearlessStrip({ activeGame, locks, handoff }: FearlessSt
     ? [...new Set(locks.map((lock) => lock.game))].sort((a, b) => a - b).map((game) => ({ label: `G${game}`, locks: locks.filter((lock) => lock.game === game) }))
     : roles.map((role) => ({ label: role, locks: locks.filter((lock) => (lock.role ?? 'TBD') === role) }))
   return (
-    <section className="draft-fearless-strip" aria-label={`G${activeGame} Fearless lockouts`}>
-      <div className="fearless-group-toggle" role="group" aria-label="Group Fearless lockouts">
+    <section className={`draft-fearless-strip ${locks.length ? 'has-locks' : 'is-empty'}`} aria-label={`G${activeGame} Fearless lockouts`}>
+      {locks.length > 0 && <div className="fearless-group-toggle" role="group" aria-label="Group Fearless lockouts">
         {(['game', 'role'] as const).map((group) => (
           <button type="button" key={group} className={groupBy === group ? 'is-selected' : ''} aria-pressed={groupBy === group} onClick={() => setGroupBy(group)}>
             By {group === 'game' ? 'Game' : 'Role'}
           </button>
         ))}
-      </div>
+      </div>}
       <div className={`fearless-lock-row ${locks.length ? 'has-locks' : 'is-empty'}`}>
         {locks.length === 0 ? (
-          <span className="fearless-lock-empty-label">NO PRIOR-GAME LOCKS · G{activeGame}</span>
+          <span className="fearless-lock-empty-label">No prior-game locks · G{activeGame}</span>
         ) : (
           <>
             <span className="fearless-lock-label">FEARLESS LOCKED</span>
             {groups.map((group) => {
               if (!group.locks.length) return null
               return (
-                <div className="fearless-lock-icons" key={group.label} aria-label={`${group.label} lockouts`}>
+                <div className={`fearless-lock-icons ${groupBy === 'game' ? 'is-game-group' : 'is-role-group'}`} key={group.label} aria-label={`${group.label} lockouts`}>
                   <span>{group.label}:</span>
                   {group.locks.map((lock) => {
                     const title = `${lock.championName} · Unavailable (Fearless)`
@@ -68,7 +68,7 @@ export default function FearlessStrip({ activeGame, locks, handoff }: FearlessSt
           </>
         )}
       </div>
-      {groupBy === 'role' && <p className="fearless-role-note">Grouped by played role — locked across all roles in Hard Fearless.</p>}
+      {locks.length > 0 && groupBy === 'role' && <p className="fearless-role-note">Grouped by played role — locked across all roles in Hard Fearless.</p>}
       {handoff && (
         <div className="series-game-settings" role="group" aria-label={`G${activeGame} side and first-pick settings`}>
           <span>Blue: {handoff.blueTeam} · Red: {handoff.redTeam}</span>

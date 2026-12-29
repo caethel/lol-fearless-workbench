@@ -46,9 +46,13 @@ function renderPrepView(PrepView, team, filter = 'all_games') {
 }
 
 function pickRows(markup) {
-  return [...markup.matchAll(/<div class="pick-order-row"><strong>([A-Z]+)<\/strong><div class="pick-order-bar[^"]*" aria-label="([^"]+)">([\s\S]*?)<\/div><span class="pick-order-share">([^<]+)<\/span><small>([^<]*)<\/small><\/div>/g)]
+  return [...markup.matchAll(/<div class="pick-order-row"><strong>([A-Z]+)<\/strong><div class="pick-order-bar[^"]*" aria-label="([^"]+)">([\s\S]*?)<\/div><span class="pick-order-share"[^>]*>([^<]+)<\/span><small>([^<]*)<\/small><\/div>/g)]
     .map(([, role, label, segments, share, peak]) => ({ role, label, segments, share, peak }))
     .slice(0, roles.length)
+}
+
+function pickOrderCount(markup) {
+  return markup.match(/class="pick-order-game-count">([^<]+)<\/span>/)?.[1]
 }
 
 const vite = await createServer({
@@ -70,11 +74,12 @@ try {
     P10: { SUP: 4 },
   })
   const g1_2 = makeCounts({ P2: { TOP: 1 }, P10: { TOP: 3 } }, 20)
+  const g3_plus = makeCounts({ P1: { TOP: 2, JGL: 2, MID: 2, BOT: 2, SUP: 2 } }, 30)
   const team = {
     id: 'fixture',
     name: 'Synthetic Team',
     draftSlotRoleMatrix: {
-      all: { ...allGames, game_number_buckets: { all_games: allGames, g1_2, g3_plus: makeCounts() } },
+      all: { ...allGames, game_number_buckets: { all_games: allGames, g1_2, g3_plus } },
     },
   }
 
@@ -91,21 +96,26 @@ try {
       .map(([, width]) => Number(width))
     assert.equal(widths.reduce((sum, width) => sum + width, 0), 100, `${row.role} should be a 100% stacked bar`)
   }
-  assert.equal(rows[0].share, '60% early · 40% late · n=5', 'sparse TOP counts should use observed role picks, not team games')
-  assert.equal(rows[2].share, '0% early · 100% late · n=3', 'a P6–P10-only role should still fill the bar')
-  assert.equal(rows[4].share, '20% early · 80% late · n=5', 'SUP should normalize to its own five observed picks')
+  assert.equal(rows[0].share, '60% early · 40% late', 'per-role sample counts should not be repeated in visible rows')
+  assert.equal(rows[2].share, '0% early · 100% late', 'a P6–P10-only role should still fill the bar')
+  assert.equal(rows[4].share, '20% early · 80% late', 'SUP should normalize to its own five observed picks')
   assert.equal(rows[4].peak, 'P10', 'the peak badge should retain its global pick position')
   assert.match(rows[3].label, /no observed picks/, 'zero-count roles should display a no-sample state')
   assert.doesNotMatch(rows[3].segments, /width:100%/, 'zero-count roles must not receive an invented full bar')
+  assert.equal(pickOrderCount(markup), 'n=0–6 games', 'the header should show a range when role denominators differ')
+  assert.match(rows[0].label, /5 observed picks/, 'per-role sample counts should remain accessible')
 
   const filteredRows = pickRows(renderPrepView(PrepView, team, 'g1_2'))
-  assert.equal(filteredRows[0].share, '25% early · 75% late · n=4', 'game-number filters should use their selected bucket')
+  assert.equal(filteredRows[0].share, '25% early · 75% late', 'game-number filters should use their selected bucket')
   assert.equal(filteredRows[0].peak, 'P10', 'filtered peak should use the selected bucket')
+  assert.equal(pickOrderCount(renderPrepView(PrepView, team, 'g1_2')), 'n=0–4 games', 'G1–G2 header count should follow its bucket')
+  assert.equal(pickOrderCount(renderPrepView(PrepView, team, 'g3_plus')), 'n=2 games', 'G3+ header count should follow its bucket')
 
   const missingBucketTeam = { ...team, draftSlotRoleMatrix: { all: allGames } }
   const missingBucketMarkup = renderPrepView(PrepView, missingBucketTeam, 'g1_2')
   assert.ok(missingBucketMarkup.includes('Pick-order data unavailable for this slice.'), 'absent buckets should remain unavailable')
   assert.equal(pickRows(missingBucketMarkup).length, 0)
+  assert.equal(pickOrderCount(missingBucketMarkup), 'n=— games', 'missing bucket counts should be unavailable, not stale')
   console.log('PASS Enemy Pick Order Habits: global slots, per-role 100% bars, filters, peak P10, missing buckets and zero samples')
 } finally {
   await vite.close()

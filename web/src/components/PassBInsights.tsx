@@ -322,12 +322,10 @@ export function LiveTeamBalance({
     <section className="passb-balance-panel" aria-labelledby="passb-balance-title">
       <header className="passb-panel-heading">
         <div>
-          <span className="eyebrow">{blueTeam?.name ?? 'Blue'} vs. {redTeam?.name ?? 'Red'} · {yearSlice === 'y2026' ? '2026 ONLY' : 'ALL (25–26)'}</span>
           <div className="infotip-heading">
             <h2 id="passb-balance-title">Live Team Balance</h2>
             <InfoTip metric="Additive Live Team Balance" lines={infoLines} details={infoDetails} />
           </div>
-          <p className="ui-explanation coaching-caption passb-balance-coach-caption">Historical baseline of how drafted picks lean early (0–15m) and late (15m+); Blue fills left, Red fills right.</p>
         </div>
       </header>
       <div className="passb-balance-slot-counts">

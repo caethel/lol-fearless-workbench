@@ -11,7 +11,7 @@ const vite = await createServer({
 })
 
 try {
-  const { buildDraftLensPairCards, evaluateDraftLens, getDraftLensResetKey, matchesDraftLensFilter, resolveDraftLens } = await vite.ssrLoadModule('/src/lib/draftLenses.ts')
+  const { buildDraftLensPairCards, evaluateDraftLens, findLiveDuoTrigger, getDraftLensResetKey, matchesDraftLensFilter, resolveDraftLens } = await vite.ssrLoadModule('/src/lib/draftLenses.ts')
   const { buildChampionPresence } = await vite.ssrLoadModule('/src/lib/presence.ts')
   const { default: DraftLensBar } = await vite.ssrLoadModule('/src/components/DraftLensBar.tsx')
   const champions = JSON.parse(await readFile(new URL('../public/data/champions.json', import.meta.url), 'utf8'))
@@ -66,6 +66,8 @@ try {
     assert.equal(result.items[0].label, 'Breakup')
     assert.ok(Math.abs(lulu.lift - expectedLift) < 0.1, `${yearSlice}: expected ${expectedLift}x lift, got ${lulu.lift}`)
     assert.equal(result.hasUrgentSignal, true, `${yearSlice}: open breakup is board-triggered`)
+    assert.equal(findLiveDuoTrigger(result.items, champ('Lulu').key.toUpperCase())?.label, 'Breakup',
+      `${yearSlice}: normalized champion lookup exposes the existing Breakup trigger`)
     const card = buildDraftLensPairCards(result.items, 'ALL', '').find((entry) => entry.kind === 'breakup'
       && entry.target?.name === 'Lulu' && entry.anchor?.name === 'Yunara')
     assert.equal(card?.target?.name, 'Lulu')
@@ -76,7 +78,10 @@ try {
   assert.match(appSource, /Match \$\{card\.anchor\.name\} ban/)
   const bp1Duos = evaluate({ lensId: 'synergy', action: 'ban', phase: 'BP1', actingSide: 'Red',
     teams: { Blue: t1, Red: geng }, draft: [] })
+  assert.equal(typeof findLiveDuoTrigger, 'function', 'live board badges have a dedicated lookup helper')
   assert.equal(bp1Duos.hasUrgentSignal, false, 'passive BP1 open pairs are not urgent')
+  assert.equal(findLiveDuoTrigger(bp1Duos.items, champ('Lulu').key), undefined,
+    'passive BP1 open pairs do not produce live tile badges')
   const bp1Cards = buildDraftLensPairCards(bp1Duos.items, 'ALL', '')
   assert.ok(bp1Cards.some((card) => card.kind === 'open_duo'), 'BP1 emits paired passive Duos cards')
   assert.ok(bp1Cards.every((card) => card.kind === 'open_duo' && card.pair?.length === 2 && !card.target),
@@ -86,6 +91,8 @@ try {
   const steal = evaluate({ lensId: 'synergy', action: 'pick', phase: 'PICK',
     teams: { Blue: t1, Red: geng }, draft: [action("K'Sante", 'Blue', 'TOP'), action('Yunara', 'Red', 'BOT')] })
   assert.ok(steal.items.some((item) => item.championName === 'Lulu' && item.label === 'Steal'), 'Lulu is stealable while our BOT is open')
+  assert.equal(findLiveDuoTrigger(steal.items, champ('Lulu').key)?.label, 'Steal',
+    'board-trigger lookup emits Steal for the open Yunara partner')
 
   const b2Board = [action('Wukong', 'Blue', 'JGL'), action('Taliyah', 'Red', 'MID'), action('Xin Zhao', 'Red', 'JGL')]
   const openPairs = evaluate({ lensId: 'synergy', action: 'pick', phase: 'PICK', teams: { Blue: oneHundredThieves, Red: cloud9 }, draft: b2Board })
@@ -209,6 +216,20 @@ try {
   assert.deepEqual(banOrder.map((label) => banHtml.indexOf(label)).sort((a, b) => a - b),
     banOrder.map((label) => banHtml.indexOf(label)))
   assert.equal(banHtml.includes('Replies'), false)
+  const repliesSignalHtml = renderToStaticMarkup(React.createElement(DraftLensBar, {
+    action: 'pick', activeLens: 'meta_pb', results: { synergy: bp1Duos, replies: rotationResult },
+    repliesDisabled: false, onSelect() {},
+  }))
+  const repliesSignalPill = repliesSignalHtml.match(/<button[^>]*has-signal[^>]*>[\s\S]*?<\/button>/g)?.find((html) => html.includes('Replies'))
+  assert.match(repliesSignalPill ?? '', /<span>Replies<\/span><span class="draft-lens-count">2<\/span>/,
+    'enabled Replies with items shows its signal count')
+  const repliesDisabledHtml = renderToStaticMarkup(React.createElement(DraftLensBar, {
+    action: 'pick', activeLens: 'meta_pb', results: { synergy: bp1Duos, replies: rotationResult },
+    repliesDisabled: true, onSelect() {},
+  }))
+  const disabledRepliesPill = repliesDisabledHtml.match(/<button[^>]*disabled[^>]*>[\s\S]*?<\/button>/g)?.find((html) => html.includes('Replies'))
+  assert.ok(disabledRepliesPill)
+  assert.equal(disabledRepliesPill.includes('has-signal'), false, 'disabled Replies stay matte without urgency count')
   assert.match(css, /\.draft-lens-pill[^}]*font-size: 12px/)
   assert.doesNotMatch(css.match(/\.draft-lens-bar \{[^}]+\}/)?.[0] ?? '', /168px/)
   assert.match(css, /@media \(max-width: 1023px\)[\s\S]*?\.draft-lens-pills \{ flex-wrap: wrap; \}/)

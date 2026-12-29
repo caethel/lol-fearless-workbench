@@ -18,6 +18,7 @@ type JunglerHeatmapProps = {
   redTeamName: string
   yearSlice: YearSlice
   picks?: { championKey: string; championName: string; side: Side; role?: Role }[]
+  compact?: boolean
 }
 
 const sideOptions: { value: HeatmapSide; label: string }[] = [
@@ -100,6 +101,7 @@ export default function JunglerHeatmap({
   redTeamName,
   yearSlice,
   picks = [],
+  compact = false,
 }: JunglerHeatmapProps) {
   const [dataset, setDataset] = useState<JunglerHeatmapDataset | null>(null)
   const [loadError, setLoadError] = useState(false)
@@ -171,46 +173,27 @@ export default function JunglerHeatmap({
   const objectiveTotal = (objectiveSide?.grub_herald.takes ?? 0) + (objectiveSide?.drake.takes ?? 0)
 
   return (
-    <section className={`brief-card jungler-heatmap-card ${teamChoice === 'my' ? 'is-my-team' : 'is-enemy'}`} aria-label="Pre-15m jungler activity heatmap">
-      <div className={`jungler-heatmap-map ${noGames ? 'is-no-games' : ''}`}>
-        <svg className="jungler-heatmap-wireframe" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
-          <rect x="2" y="2" width="96" height="96" />
-          <path className="rift-lane" d="M7 8 81 8 92 19 M7 92 92 8 M7 92 19 81 92 81" />
-          <path className="rift-river" d="M25 29 C36 34 39 40 46 47 S60 57 70 66 L79 73" />
-          <path className="rift-wall" d="M4 64 6 88 17 96 M83 4 94 7 96 24" />
-          <circle className="rift-pit" cx="29" cy="31" r="4" />
-          <circle className="rift-pit" cx="71" cy="69" r="4" />
-        </svg>
-        <canvas ref={canvasRef} className="jungler-heatmap-canvas" aria-label={`${activeTeamName} normalized pre-15m jungler KDE`} />
-        <div className="jungler-heatmap-champions">
-          {draftedLaneIcons.map(({ pick, role, position, teamName }) => (
-            <span className={`jungler-heatmap-champion is-${pick.side.toLowerCase()}`} role="img"
-              key={`${pick.championKey}:${pick.side}`} style={{ left: `${position.x * 100}%`, top: `${position.y * 100}%` }}
-              title={`${pick.championName} · ${role} · ${teamName}`} aria-label={`${pick.championName} · ${role} · ${teamName}`}>
-              <ChampionPortrait name={pick.championName} championKey={pick.championKey} className="jungler-heatmap-champion-portrait" />
-            </span>
-          ))}
-        </div>
-      </div>
-
-      <div className="jungler-heatmap-rail">
-        <header className="jungler-heatmap-heading">
-          <div>
+    <section className={`brief-card jungler-heatmap-card ${teamChoice === 'my' ? 'is-my-team' : 'is-enemy'}${compact ? ' is-compact' : ''}`} aria-label="Pre-15m jungler activity heatmap">
+      {compact ? <>
+        <header className="jungler-heatmap-heading jungler-heatmap-compact-heading">
+          <div className="jungler-heatmap-compact-title">
             <h3>Pre-15m Jungler Activity</h3>
-            <p>{activeTeamName} · {yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'}</p>
-            <p className="jungler-heatmap-scope">Overall team tendency · historical activity; not draft-specific.</p>
+            <InfoTip metric="Pre-15m Jungler Activity" lines={[
+              'The heatmap shows pre-15 jungler kill and skirmish locations, not confirmed fight initiation.',
+              'Champions sit on lanes to help spot possible strong-side pressure.',
+            ]} details={[
+              'A smooth 56×56 Gaussian KDE (kernel density estimate) maps jungler kill and skirmish locations at ≤ 900s; the ramp runs Low → High.',
+              'Objectives below summarize Grubs/Herald vs. Drakes takes separately; neither objective counts nor kill/skirmish locations establish who initiated a fight.',
+              'Zero-game slices, such as 100T in 2026, remain empty.',
+            ]} />
           </div>
-          <InfoTip metric="Pre-15m Jungler Activity" lines={[
-            'The heatmap shows pre-15 jungler kill and skirmish locations, not confirmed fight initiation.',
-            'Champions sit on lanes to help spot possible strong-side pressure.',
-          ]} details={[
-            'A smooth 56×56 Gaussian KDE (kernel density estimate) maps jungler kill and skirmish locations at ≤ 900s; the ramp runs Low → High.',
-            'Objectives below summarize Grubs/Herald vs. Drakes takes separately; neither objective counts nor kill/skirmish locations establish who initiated a fight.',
-            'Zero-game slices, such as 100T in 2026, remain empty.',
-          ]} />
+          <div className="jungler-heatmap-compact-team">
+            <p>{activeTeamName} · {yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'}</p>
+            <p className="jungler-heatmap-scope ui-explanation">Overall team tendency; historical activity; not draft-specific.</p>
+          </div>
         </header>
 
-        <div className="jungler-heatmap-filters">
+        <div className="jungler-heatmap-filters jungler-heatmap-compact-filters">
           <div className="jungler-heatmap-team-toggle" role="group" aria-label="Heatmap team">
             <button type="button" aria-pressed={teamChoice === 'my'} onClick={() => { setTeamChoice('my'); setSideOverride(null) }}>My Team</button>
             <button type="button" aria-pressed={teamChoice === 'enemy'} onClick={() => { setTeamChoice('enemy'); setSideOverride(null) }}>Enemy</button>
@@ -221,21 +204,111 @@ export default function JunglerHeatmap({
           </div>
         </div>
 
-        <div className="jungler-heatmap-scale" aria-label="Heatmap intensity scale">
-          <span>Low</span><i aria-hidden="true" /><span>High</span>
+        <div className="jungler-heatmap-compact-body">
+          <div className={`jungler-heatmap-map ${noGames ? 'is-no-games' : ''}`}>
+            <svg className="jungler-heatmap-wireframe" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+              <rect x="2" y="2" width="96" height="96" />
+              <path className="rift-lane" d="M7 8 81 8 92 19 M7 92 92 8 M7 92 19 81 92 81" />
+              <path className="rift-river" d="M25 29 C36 34 39 40 46 47 S60 57 70 66 L79 73" />
+              <path className="rift-wall" d="M4 64 6 88 17 96 M83 4 94 7 96 24" />
+              <circle className="rift-pit" cx="29" cy="31" r="4" />
+              <circle className="rift-pit" cx="71" cy="69" r="4" />
+            </svg>
+            <canvas ref={canvasRef} className="jungler-heatmap-canvas" aria-label={`${activeTeamName} normalized pre-15m jungler KDE`} />
+            <div className="jungler-heatmap-champions">
+              {draftedLaneIcons.map(({ pick, role, position, teamName }) => (
+                <span className={`jungler-heatmap-champion is-${pick.side.toLowerCase()}`} role="img"
+                  key={`${pick.championKey}:${pick.side}`} style={{ left: `${position.x * 100}%`, top: `${position.y * 100}%` }}
+                  title={`${pick.championName} · ${role} · ${teamName}`} aria-label={`${pick.championName} · ${role} · ${teamName}`}>
+                  <ChampionPortrait name={pick.championName} championKey={pick.championKey} className="jungler-heatmap-champion-portrait" />
+                </span>
+              ))}
+            </div>
+          </div>
+
+          <div className="jungler-heatmap-compact-readout">
+            <div className="jungler-heatmap-scale" aria-label="Heatmap intensity scale">
+              <span>Low</span><i aria-hidden="true" /><span>High</span>
+            </div>
+            {loadError ? <p className="jungler-heatmap-status" role="status">Heatmap data unavailable.</p>
+              : !dataset ? <p className="jungler-heatmap-status" role="status">Loading heatmap…</p>
+                : noGames ? <p className="jungler-heatmap-status" role="status">No {activeSlice} games for this team and side.</p> : null}
+            <div className="jungler-heatmap-summary jungler-heatmap-compact-summary">
+              <p><strong>Zone focus</strong><span className="jungler-heatmap-compact-metrics is-zone">{zoneShares?.events
+                ? <><span>Top {percent(zoneShares.top)}</span><span>Mid {percent(zoneShares.mid)}</span><span>Bot {percent(zoneShares.bot)}</span></>
+                : 'No kill/skirmish sample'}</span></p>
+              <p><strong>Objective side</strong><span className="jungler-heatmap-compact-metrics is-objective">{objectiveTotal
+                ? <><span>Grubs {percent(objectiveSide?.grub_herald.pct)}</span><span>Drakes {percent(objectiveSide?.drake.pct)}</span></>
+                : 'No objective takes'}</span></p>
+            </div>
+          </div>
         </div>
-        {loadError ? <p className="jungler-heatmap-status" role="status">Heatmap data unavailable.</p>
-          : !dataset ? <p className="jungler-heatmap-status" role="status">Loading heatmap…</p>
-            : noGames ? <p className="jungler-heatmap-status" role="status">No {activeSlice} games for this team and side.</p> : null}
-        <div className="jungler-heatmap-summary">
-          <p><strong>Zone focus</strong><span>{zoneShares?.events
-            ? `Top ${percent(zoneShares.top)} · Mid ${percent(zoneShares.mid)} · Bot ${percent(zoneShares.bot)}`
-            : 'No kill/skirmish sample'}</span></p>
-          <p><strong>Objective side</strong><span>{objectiveTotal
-            ? `Grubs ${percent(objectiveSide?.grub_herald.pct)} · Drakes ${percent(objectiveSide?.drake.pct)}`
-            : 'No objective takes'}</span></p>
+      </> : <>
+        <div className={`jungler-heatmap-map ${noGames ? 'is-no-games' : ''}`}>
+          <svg className="jungler-heatmap-wireframe" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            <rect x="2" y="2" width="96" height="96" />
+            <path className="rift-lane" d="M7 8 81 8 92 19 M7 92 92 8 M7 92 19 81 92 81" />
+            <path className="rift-river" d="M25 29 C36 34 39 40 46 47 S60 57 70 66 L79 73" />
+            <path className="rift-wall" d="M4 64 6 88 17 96 M83 4 94 7 96 24" />
+            <circle className="rift-pit" cx="29" cy="31" r="4" />
+            <circle className="rift-pit" cx="71" cy="69" r="4" />
+          </svg>
+          <canvas ref={canvasRef} className="jungler-heatmap-canvas" aria-label={`${activeTeamName} normalized pre-15m jungler KDE`} />
+          <div className="jungler-heatmap-champions">
+            {draftedLaneIcons.map(({ pick, role, position, teamName }) => (
+              <span className={`jungler-heatmap-champion is-${pick.side.toLowerCase()}`} role="img"
+                key={`${pick.championKey}:${pick.side}`} style={{ left: `${position.x * 100}%`, top: `${position.y * 100}%` }}
+                title={`${pick.championName} · ${role} · ${teamName}`} aria-label={`${pick.championName} · ${role} · ${teamName}`}>
+                <ChampionPortrait name={pick.championName} championKey={pick.championKey} className="jungler-heatmap-champion-portrait" />
+              </span>
+            ))}
+          </div>
         </div>
-      </div>
+
+        <div className="jungler-heatmap-rail">
+          <header className="jungler-heatmap-heading">
+            <div>
+              <h3>Pre-15m Jungler Activity</h3>
+              <p>{activeTeamName} · {yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'}</p>
+              <p className="jungler-heatmap-scope">Overall team tendency · historical activity; not draft-specific.</p>
+            </div>
+            <InfoTip metric="Pre-15m Jungler Activity" lines={[
+              'The heatmap shows pre-15 jungler kill and skirmish locations, not confirmed fight initiation.',
+              'Champions sit on lanes to help spot possible strong-side pressure.',
+            ]} details={[
+              'A smooth 56×56 Gaussian KDE (kernel density estimate) maps jungler kill and skirmish locations at ≤ 900s; the ramp runs Low → High.',
+              'Objectives below summarize Grubs/Herald vs. Drakes takes separately; neither objective counts nor kill/skirmish locations establish who initiated a fight.',
+              'Zero-game slices, such as 100T in 2026, remain empty.',
+            ]} />
+          </header>
+
+          <div className="jungler-heatmap-filters">
+            <div className="jungler-heatmap-team-toggle" role="group" aria-label="Heatmap team">
+              <button type="button" aria-pressed={teamChoice === 'my'} onClick={() => { setTeamChoice('my'); setSideOverride(null) }}>My Team</button>
+              <button type="button" aria-pressed={teamChoice === 'enemy'} onClick={() => { setTeamChoice('enemy'); setSideOverride(null) }}>Enemy</button>
+            </div>
+            <div role="group" aria-label="Heatmap map side" className="jungler-heatmap-side-toggle">
+              {sideOptions.map((option) => <button key={option.value} type="button" aria-pressed={side === option.value}
+                onClick={() => setSideOverride(option.value)}>{option.label}</button>)}
+            </div>
+          </div>
+
+          <div className="jungler-heatmap-scale" aria-label="Heatmap intensity scale">
+            <span>Low</span><i aria-hidden="true" /><span>High</span>
+          </div>
+          {loadError ? <p className="jungler-heatmap-status" role="status">Heatmap data unavailable.</p>
+            : !dataset ? <p className="jungler-heatmap-status" role="status">Loading heatmap…</p>
+              : noGames ? <p className="jungler-heatmap-status" role="status">No {activeSlice} games for this team and side.</p> : null}
+          <div className="jungler-heatmap-summary">
+            <p><strong>Zone focus</strong><span>{zoneShares?.events
+              ? `Top ${percent(zoneShares.top)} · Mid ${percent(zoneShares.mid)} · Bot ${percent(zoneShares.bot)}`
+              : 'No kill/skirmish sample'}</span></p>
+            <p><strong>Objective side</strong><span>{objectiveTotal
+              ? `Grubs ${percent(objectiveSide?.grub_herald.pct)} · Drakes ${percent(objectiveSide?.drake.pct)}`
+              : 'No objective takes'}</span></p>
+          </div>
+        </div>
+      </>}
     </section>
   )
 }

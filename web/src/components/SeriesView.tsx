@@ -7,8 +7,10 @@ import {
   getComfortEliminations,
   getOpenHighPresencePool,
   getShrinkingComfortPools,
+  normalizeChampionKey,
   rankOpenHighPresencePool,
   seriesRoles,
+  type ComfortElimination,
   type SeriesGame,
 } from '../lib/seriesTradeoffs'
 import { hasCompleteFirstSelection, nextGameAfterResult, type FirstSelectionDraft } from '../lib/seriesWorkflow'
@@ -19,6 +21,24 @@ type SeriesTeam = { id: string; name: string; data?: Team; isMyTeam: boolean }
 type RoleFilter = Role | 'ALL'
 
 const formatPercent = (value: number) => `${(value * 100).toFixed(1)}%`
+
+function groupComfortRows(rows: ComfortElimination[], roleFilter: RoleFilter) {
+  const groups = new Map<string, ComfortElimination[]>()
+  rows.filter((row) => roleFilter === 'ALL' || row.role === roleFilter).forEach((row) => {
+    const key = normalizeChampionKey(row.championKey)
+    const group = groups.get(key) ?? []
+    group.push(row)
+    groups.set(key, group)
+  })
+  return Array.from(groups.values(), (roleRows) => ({
+    championKey: roleRows[0].championKey,
+    championName: roleRows[0].championName,
+    lockGame: roleRows[0].lockGame,
+    lockTeamName: roleRows[0].lockTeamName,
+    roleRows: roleRows.sort((left, right) => right.games - left.games
+      || seriesRoles.indexOf(left.role) - seriesRoles.indexOf(right.role)),
+  }))
+}
 
 export default function SeriesView({
   format,
@@ -82,35 +102,23 @@ export default function SeriesView({
 
   function renderTeamLocks(team: SeriesTeam) {
     const ownLocks = teamLocks(team)
+    const visibleLocks = ownLocks.filter((lock) => lock.role ? roleVisible(lock.role) : roleFilter === 'ALL')
+    const locksByGame = new Map<number, typeof visibleLocks>()
+    visibleLocks.forEach((lock) => {
+      const gameLocks = locksByGame.get(lock.game) ?? []
+      gameLocks.push(lock)
+      locksByGame.set(lock.game, gameLocks)
+    })
     return <article className="series-team-card" key={team.id}>
       <h3><span>{team.isMyTeam ? 'Your Team' : 'Opponent'}</span>{team.name}</h3>
-      <div className="series-role-groups">
-        {seriesRoles.map((role) => {
-          if (!roleVisible(role)) return null
-          const roleLocks = ownLocks.filter((lock) => lock.role === role)
-          if (!roleLocks.length) return null
-          return <section className="series-role-group" key={role} aria-label={`${team.name} ${role} locks`}>
-            <h4><RoleIcon role={role} />{role}</h4>
-            <div className="series-lock-list">
-              {roleLocks.map((lock) => <div className="series-lock-chip" key={`${lock.game}:${lock.normalizedKey}`}>
-                <ChampionPortrait name={lock.championName} championKey={lock.championKey} className="series-portrait"
-                  title={`${lock.championName} · ${role} · locked in Game ${lock.game}`} />
-                <span>{lock.championName}</span><b>G{lock.game}</b>
-              </div>)}
-            </div>
-          </section>
-        })}
-        {roleFilter === 'ALL' && ownLocks.some((lock) => !lock.role) && <section className="series-role-group" aria-label={`${team.name} unassigned role locks`}>
-          <h4>Role TBD</h4>
-          <div className="series-lock-list">
-            {ownLocks.filter((lock) => !lock.role).map((lock) => <div className="series-lock-chip" key={`${lock.game}:${lock.normalizedKey}`}>
-              <ChampionPortrait name={lock.championName} championKey={lock.championKey} className="series-portrait" />
-              <span>{lock.championName}</span><b>G{lock.game}</b>
-            </div>)}
-          </div>
-        </section>}
-        {!ownLocks.length && <p className="series-empty">No picks from this team have been recorded through G{activeGame}.</p>}
-      </div>
+      {visibleLocks.length ? <div className="series-burned-game-list">{Array.from(locksByGame, ([game, gameLocks]) => <div className="series-game-lock-strip" key={game}>
+        <strong className="series-game-lock-label">G{game}</strong>
+        <div className="series-game-lock-picks">{gameLocks.map((lock) => <div className="series-game-lock-pick" key={lock.normalizedKey}
+          title={`${lock.championName} · ${lock.role ?? 'Role TBD'} · locked in Game ${lock.game}`}>
+          <ChampionPortrait name={lock.championName} championKey={lock.championKey} className="series-portrait" />
+          <span><b>{lock.championName}</b><small>{lock.role ?? 'Role TBD'}</small></span>
+        </div>)}</div>
+      </div>)}</div> : <p className="series-empty">No qualifying Fearless locks for this role filter.</p>}
     </article>
   }
 
@@ -121,24 +129,25 @@ export default function SeriesView({
         <h1 id="series-title">Series pool state</h1>
         {showExplanations && <p>Review picks through Game {activeGame}; this is a live series-state projection, not a result prediction.</p>}
       </div>
-      <div className="series-game-controls" role="group" aria-label="Select series game cutoff">
-        {Array.from({ length: format }, (_, index) => index + 1).map((game) => <button type="button" key={game}
-          className={game === activeGame ? 'is-selected' : ''} aria-pressed={game === activeGame}
-          onClick={() => onSelectGame(game)}>G{game}</button>)}
+      <div className="series-header-controls">
+        <div className="series-game-controls" role="group" aria-label="Select series game cutoff">
+          {Array.from({ length: format }, (_, index) => index + 1).map((game) => <button type="button" key={game}
+            className={game === activeGame ? 'is-selected' : ''} aria-pressed={game === activeGame}
+            onClick={() => onSelectGame(game)}>G{game}</button>)}
+        </div>
+        <div className="series-role-filter" role="group" aria-label="Filter Series details by role">
+          <button type="button" className={roleFilter === 'ALL' ? 'is-selected' : ''} aria-pressed={roleFilter === 'ALL'}
+            onClick={() => setRoleFilter('ALL')}>All roles</button>
+          {seriesRoles.map((role) => <button type="button" key={role} className={roleFilter === role ? 'is-selected' : ''}
+            aria-label={`Filter by ${role}`} title={role} aria-pressed={roleFilter === role} onClick={() => setRoleFilter(role)}>
+            <RoleIcon role={role} />
+          </button>)}
+        </div>
       </div>
     </header>
 
-    <div className="series-role-filter" role="group" aria-label="Filter Series details by role">
-      <button type="button" className={roleFilter === 'ALL' ? 'is-selected' : ''} aria-pressed={roleFilter === 'ALL'}
-        onClick={() => setRoleFilter('ALL')}>All roles</button>
-      {seriesRoles.map((role) => <button type="button" key={role} className={roleFilter === role ? 'is-selected' : ''}
-        aria-label={`Filter by ${role}`} title={role} aria-pressed={roleFilter === role} onClick={() => setRoleFilter(role)}>
-        <RoleIcon role={role} />
-      </button>)}
-    </div>
-
     <section className="series-section" aria-labelledby="series-burned-title">
-      <div className="series-section-heading"><div><span>01</span><h2 id="series-burned-title">What You Burned vs. What They Burned</h2></div>
+      <div className="series-section-heading"><div><h2 id="series-burned-title">What You Burned vs. What They Burned</h2></div>
         {showExplanations && <p>Fearless locks are permanent across both teams; bans do not count. Current-game picks are provisional until the game ends.</p>}</div>
       {!locks.length ? <p className="series-empty series-empty-callout">No game has picks locked in yet. Picks will appear here as drafts are recorded.</p>
         : <div className="series-team-grid series-burned-team-grid">{teams.map(renderTeamLocks)}</div>}
@@ -147,18 +156,23 @@ export default function SeriesView({
     </section>
 
     <section className="series-section" aria-labelledby="series-comfort-title">
-      <div className="series-section-heading"><div><span>02</span><h2 id="series-comfort-title">Comfort Picks Eliminated (Cross-Team)</h2></div>
+      <div className="series-section-heading"><div><h2 id="series-comfort-title">Comfort Picks Eliminated (Cross-Team)</h2></div>
         {showExplanations && <p>A team comfort pick is eliminated when either side locks that champion; samples use the selected year slice.</p>}</div>
       <div className="series-team-grid">
         {teams.map((team) => {
           const rows = team.data ? getComfortEliminations(team.data, champions, locks, yearSlice) : null
+          const groupedRows = rows ? groupComfortRows(rows, roleFilter) : null
           return <article className="series-team-card" key={team.id}>
             <h3><span>{team.isMyTeam ? 'Your Team' : 'Opponent'}</span>{team.name}</h3>
-            {rows === null ? <p className="series-empty">Team comfort-pool data is unavailable.</p> : rows.filter((row) => roleVisible(row.role)).length
-              ? <div className="series-comfort-list">{rows.filter((row) => roleVisible(row.role)).map((row) => <div className="series-comfort-row" key={`${row.role}:${row.championKey}`}>
-                <ChampionPortrait name={row.championName} championKey={row.championKey} className="series-portrait" />
-                <span className="series-champion-copy"><b>{row.championName} · {row.role}</b><small>{formatPercent(row.games ? row.wins / row.games : 0)} WR · {row.games} games</small></span>
-                <span className="series-lock-badge">Locked G{row.lockGame}</span>
+            {groupedRows === null ? <p className="series-empty">Team comfort-pool data is unavailable.</p> : groupedRows.length
+              ? <div className="series-comfort-list">{groupedRows.map((group) => <div className="series-comfort-row" key={normalizeChampionKey(group.championKey)}>
+                <ChampionPortrait name={group.championName} championKey={group.championKey} className="series-portrait" />
+                <span className="series-champion-copy"><b>{group.championName}</b></span>
+                <div className="series-comfort-role-stats" aria-label={`${group.championName} role records`}>{group.roleRows.map((row) => <span key={row.role}
+                  title={`${row.role} · ${row.games} games · ${formatPercent(row.games ? row.wins / row.games : 0)} win rate`}>
+                  <b>{row.role}</b> {row.games}g · {formatPercent(row.games ? row.wins / row.games : 0)}
+                </span>)}</div>
+                <span className="series-lock-badge" title={`Locked by ${group.lockTeamName}`}>Locked G{group.lockGame}</span>
               </div>)}</div> : <p className="series-empty">No qualifying comfort picks are eliminated yet.</p>}
           </article>
         })}
@@ -166,7 +180,7 @@ export default function SeriesView({
     </section>
 
     <section className="series-section" aria-labelledby="series-open-title">
-      <div className="series-section-heading"><div><span>03</span><h2 id="series-open-title">Still-Open High-Presence Pool</h2></div>
+      <div className="series-section-heading"><div><h2 id="series-open-title">Still-Open High-Presence Pool</h2></div>
         {showExplanations && <p>{nextGame ? `Viable picks still available before Game ${nextGame}.` : 'The selected format has no next game; this is the remaining pool after the current cutoff.'}
           {' '}Shows both role Pick Share and champion-level P+B Presence.</p>}</div>
       <div className="series-open-tools">
@@ -194,27 +208,23 @@ export default function SeriesView({
           return <section className="series-meta-group" key={role}>
             <h3><RoleIcon role={role} />{role}</h3>
             {!rows.length ? <p className="series-empty">No picks clear the sample and viability floor.</p> : <>
-              <div className="series-meta-list">{rows.slice(0, expanded ? rows.length : 8).map((row) => <div className="series-meta-row" key={row.championKey}>
+              <div className="series-meta-list">{rows.slice(0, expanded ? rows.length : 5).map((row) => {
+                const pickShare = formatPercent(row.rolePickShare)
+                const presencePct = roleFilter === 'ALL' ? row.championPresencePct : row.estRolePbPct
+                const presence = presencePct === null ? '—' : `${roleFilter === 'ALL' ? '' : '~'}${presencePct.toFixed(1)}%`
+                const primary = poolSort === 'pick' ? pickShare : presence
+                const secondary = poolSort === 'pick' ? `P+B ${presence} · ${row.games}g` : `Pick ${pickShare} · ${row.games}g`
+                const tooltip = `Total P+B: ${row.championPresencePct === null ? 'unavailable' : `${row.championPresencePct.toFixed(1)}%`}; Est. P+B: ${row.estRolePbPct === null ? 'unavailable' : `${row.estRolePbPct.toFixed(1)}%`}; Role share: ${(row.roleShare * 100).toFixed(1)}%; Role Pick Share: ${pickShare}; ${row.games} role picks`
+                return <div className="series-meta-row" key={row.championKey}>
                 <ChampionPortrait name={row.championName} championKey={row.championKey} className="series-portrait" />
                 <div className="series-meta-copy">
-                  <b>{row.championName}</b>
-                    <div className={`series-meta-metrics ${roleFilter === 'ALL' ? '' : 'is-role-filtered'}`}>
-                    <span><small>Pick Share</small><strong>{formatPercent(row.rolePickShare)}</strong></span>
-                    {roleFilter === 'ALL' ? <span title={`Total P+B: ${row.championPresencePct === null ? 'unavailable' : `${row.championPresencePct.toFixed(1)}%`}`}>
-                      <small>P+B Presence</small><strong>{row.championPresencePct === null ? '—' : `${row.championPresencePct.toFixed(1)}%`}</strong>
-                    </span> : <>
-                      <span title={`Total P+B: ${row.championPresencePct === null ? 'unavailable' : `${row.championPresencePct.toFixed(1)}%`}`}>
-                        <small>Est. P+B</small><strong>~{row.estRolePbPct === null ? '—' : `${row.estRolePbPct.toFixed(1)}%`}</strong>
-                      </span>
-                      <span className="series-role-share-tag"><small>Role share</small><strong>{(row.roleShare * 100).toFixed(1)}% {roleFilter}</strong></span>
-                    </>}
-                  </div>
-                  <small>{row.games} role picks</small>
+                  <b>{row.championName}</b><strong>{primary}</strong>
+                  <small title={tooltip}>{secondary}</small>
                 </div>
-              </div>)}</div>
-              {rows.length > 8 && <button className="series-expand-button" type="button" aria-expanded={expanded}
+              </div>})}</div>
+              {rows.length > 5 && <button className="series-expand-button" type="button" aria-expanded={expanded}
                 onClick={() => setExpandedRoles((current) => ({ ...current, [role]: !current[role] }))}>
-                {expanded ? 'Show top 8' : `Show all ${rows.length}`}
+                {expanded ? 'Show top 5' : `Show all ${rows.length}`}
               </button>}
             </>}
           </section>
@@ -224,7 +234,7 @@ export default function SeriesView({
     </section>
 
     <section className="series-section" aria-labelledby="series-shrink-title">
-      <div className="series-section-heading"><div><span>04</span><h2 id="series-shrink-title">Valuable Pool Shrinks</h2></div>
+      <div className="series-section-heading"><div><h2 id="series-shrink-title">Valuable Pool Shrinks</h2></div>
         {showExplanations && <p>Potential next-game target-ban candidates: role pools with qualifying comfort reduced to two or fewer unlocked picks.</p>}</div>
       {showExplanations && <p className="series-formula">Comfort floor: ≥{2} team role-pool games and the global role-viability filter. A shrink alert requires at least one lock-induced elimination.</p>}
       <div className="series-team-grid">

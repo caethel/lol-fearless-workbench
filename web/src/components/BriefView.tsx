@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { createPortal } from 'react-dom'
 import ChampionPortrait from './ChampionPortrait'
 import { formatBalanceCaption, formatDirectionalPp } from './PassBInsights'
 import { liveBalanceReadout } from '../lib/liveBalance'
@@ -58,6 +59,10 @@ function otherSide(side: Side): Side {
   return side === 'Blue' ? 'Red' : 'Blue'
 }
 
+function sideTeamLabel(side: Side, name: string) {
+  return name === side ? name : `${side} · ${name}`
+}
+
 function damageCounts(picks: BriefPick[]) {
   const counts: Record<DamageType, number> = { AD: 0, AP: 0, Hybrid: 0, 'Tank/Utility': 0 }
   const unclassified: string[] = []
@@ -82,8 +87,8 @@ function BalanceDrivers({ picks, profiles, yearSlice, axis }: {
     if (typeof raw !== 'number' || !Number.isFinite(raw)) return []
     return [{ ...pick, value: raw * (pick.side === 'Blue' ? 1 : -1), pickerValue: raw }]
   }).sort((left, right) => Math.abs(right.value) - Math.abs(left.value)).slice(0, 3)
-  return <div className="brief-balance-drivers" aria-label={`${axis} Ridge drivers`}>
-    <span>Top Ridge drivers</span>
+  return <div className="brief-balance-drivers" aria-label={`${axis} balance contributors`}>
+    <span>Largest balance shifts</span>
     {drivers.length ? drivers.map((driver) => {
       const magnitude = Math.abs(driver.pickerValue).toFixed(1)
       const sign = driver.pickerValue > 0 ? '+' : driver.pickerValue < 0 ? '−' : ''
@@ -125,7 +130,7 @@ function ActiveVerifiedKitSynergies({ blueTeam, redTeam, blueTeamIdentity, redTe
           && selectedKeys.has(normalizedChampionKey(duo.champion_b.champion_key)))
         .map((duo) => ({ duo, category })))
       return <section className={`brief-verified-duo-team is-${side.toLowerCase()}`} key={side}>
-        <strong>{side} · {team?.name ?? side}</strong>
+        <strong>{sideTeamLabel(side, team?.name ?? side)}</strong>
         {activeDuos.length ? activeDuos.map(({ duo, category }) => <article className="brief-verified-duo-row"
           key={`${side}:${category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}>
           <div className="brief-verified-duo-champions">
@@ -233,9 +238,9 @@ export default function BriefView({
       <header className="brief-summary-header">
         <div><span className="brief-eyebrow">POST-DRAFT · G{game} / {formatName(format)}</span><h2>60-Second Game Recap</h2></div>
         <div className="brief-matchup">
-          <span className="brief-team-name is-blue">{blueName}{blueTeam && blueTeam.id === myTeamId && <b>MY TEAM</b>}</span>
+          <span className="brief-team-name is-blue">{blueName}</span>
           <strong>VS</strong>
-          <span className="brief-team-name is-red">{redName}{redTeam && redTeam.id === myTeamId && <b>MY TEAM</b>}</span>
+          <span className="brief-team-name is-red">{redName}</span>
         </div>
       </header>
 
@@ -248,23 +253,30 @@ export default function BriefView({
       <div className="brief-activity-row" aria-label="Draft activity and verified synergies">
         <JunglerHeatmap blueTeamId={blueTeam?.id ?? blueTeamIdentity} redTeamId={redTeam?.id ?? redTeamIdentity}
           myTeamId={myTeamId} blueTeamName={blueName} redTeamName={redName} yearSlice={yearSlice} picks={picks} />
-        <ActiveVerifiedKitSynergies blueTeam={blueTeam} redTeam={redTeam} blueTeamIdentity={blueTeamIdentity}
-          redTeamIdentity={redTeamIdentity} bluePicks={bluePicks} redPicks={redPicks} slice3={slice3} />
+        <div className="brief-activity-side">
+          <ActiveVerifiedKitSynergies blueTeam={blueTeam} redTeam={redTeam} blueTeamIdentity={blueTeamIdentity}
+            redTeamIdentity={redTeamIdentity} bluePicks={bluePicks} redPicks={redPicks} slice3={slice3} />
+          <section className="brief-card brief-notes-card" aria-label="Series notes and copy brief">
+            <div className="brief-card-heading"><h3>Series Notes</h3><button type="button" className="brief-copy-button" onClick={() => void copyBrief()}>{copied ? 'Copied' : 'Copy Brief'}</button></div>
+            {priorNotes.length > 0 && <div className="brief-prior-notes">{priorNotes.map(({ game: notedGame, note: priorNote }) => <p key={notedGame}><strong>Game {notedGame}:</strong> “{priorNote}”</p>)}</div>}
+            <label className="brief-note-label">Game {game} notes:<textarea rows={3} value={note} onChange={(event) => { onNotesChange(event.target.value); setSavedNote(false) }}
+              placeholder="Plan, bad-case contingency, or next-game adaptation..." /></label>
+            {copyError && <p className="brief-copy-error" role="status">{copyError}</p>}
+            <button type="button" className="brief-note-save" onClick={() => { onNotesChange(note); setSavedNote(true); window.setTimeout(() => setSavedNote(false), 1600) }}>
+              {savedNote ? 'Saved' : 'Save Note'}
+            </button>
+          </section>
+        </div>
       </div>
 
-      <section className="brief-card brief-notes-card" aria-label="Series notes and copy brief">
-        <div className="brief-card-heading"><h3>Series Notes</h3><button type="button" className="brief-copy-button" onClick={() => void copyBrief()}>{copied ? 'Copied' : 'Copy Brief'}</button></div>
-        {priorNotes.length > 0 && <div className="brief-prior-notes">{priorNotes.map(({ game: notedGame, note: priorNote }) => <p key={notedGame}><strong>Game {notedGame}:</strong> “{priorNote}”</p>)}</div>}
-        <label className="brief-note-label">Game {game} notes:<textarea value={note} onChange={(event) => { onNotesChange(event.target.value); setSavedNote(false) }}
-          placeholder="Plan, bad-case contingency, or next-game adaptation..." /></label>
-        {copyError && <p className="brief-copy-error" role="status">{copyError}</p>}
-        <button type="button" className="brief-note-save" onClick={() => { onNotesChange(note); setSavedNote(true); window.setTimeout(() => setSavedNote(false), 1600) }}>
-          {savedNote ? 'Saved' : 'Save Note'}
-        </button>
-      </section>
-
       <section className="brief-card brief-balance-card" aria-label={isCompleteDraft ? 'Final team balance' : 'Current balance (incomplete draft)'}>
-        <div className="brief-card-heading"><h3>{isCompleteDraft ? 'Final 0–15m / 15m+ Balance' : 'Current balance (incomplete draft)'}</h3>
+        <div className="brief-card-heading"><div className="infotip-heading"><h3>{isCompleteDraft ? 'Final 0–15m / 15m+ Balance' : 'Current balance (incomplete draft)'}</h3>
+          <InfoTip metric="Shift" lines={[
+            'Shows how modeled champion-role contributions shift the early and late balance readouts for the selected lineup.',
+          ]} details={[
+            'The contribution estimates use signed Ridge coefficients fitted to historical team outcomes after accounting for the 15-minute game state. They are descriptive estimates, not causal champion effects or a win-probability forecast.',
+            'Only picks with a role and a finite coefficient are listed; the rows show the largest absolute contributions for each balance axis.',
+          ]} /></div>
           <span>{isCompleteDraft ? '' : `In progress (${picks.length}/10 picks) · `}{yearSlice === 'y2026' ? '2026 ONLY' : 'ALL (25–26)'}</span></div>
         <div className="brief-balance-axis-row" aria-hidden="true"><span />
           <div className="brief-balance-axis"><span>← {blueName}</span><strong>0</strong><span>{redName} →</span></div>
@@ -290,19 +302,24 @@ export default function BriefView({
       </section>
 
       <section className="brief-card brief-handoff-card" aria-label="Winner and first selection handoff">
-        <div className="brief-card-heading"><h3>Winner + 2026 First Selection</h3><span>Step 1 · Record result</span></div>
+        <div className="brief-card-heading"><h3>Winner + 2026 First Selection</h3></div>
         <p className="brief-lock-explanation ui-explanation">Second Pick can grow more valuable later in a Bo5 as Fearless locks away top blind picks.</p>
-        <div className="brief-winner-buttons" role="group" aria-label={`Winner of game ${game}`}>
-          <button type="button" className={winner === 'Blue' ? 'is-selected team-blue' : ''} aria-pressed={winner === 'Blue'} onClick={() => chooseWinner('Blue')}>{blueName} Won G{game}</button>
-          <button type="button" className={winner === 'Red' ? 'is-selected team-red' : ''} aria-pressed={winner === 'Red'} onClick={() => chooseWinner('Red')}>{redName} Won G{game}</button>
-        </div>
-        {clinched ? <div className="brief-clinch-message" role="status"><strong>Series clinched · {winner === 'Blue' ? blueName : redName} wins {formatName(format)} {projectedWins}–{opposingWins}.</strong></div>
-          : <>
-            <div className="brief-handoff-step"><strong>Step 2 · First Selection holder</strong><span>Defaulted to the game loser; change if the series rule or organizer requires it.</span>
+        <div className="brief-handoff-steps">
+          <div className="brief-handoff-result">
+            <strong>Step 1 · Record result</strong>
+            <div className="brief-winner-buttons" role="group" aria-label={`Winner of game ${game}`}>
+              <button type="button" className={winner === 'Blue' ? 'is-selected team-blue' : ''} aria-pressed={winner === 'Blue'} onClick={() => chooseWinner('Blue')}>{blueName} Won G{game}</button>
+              <button type="button" className={winner === 'Red' ? 'is-selected team-red' : ''} aria-pressed={winner === 'Red'} onClick={() => chooseWinner('Red')}>{redName} Won G{game}</button>
+            </div>
+          </div>
+          {clinched ? <div className="brief-clinch-message" role="status"><strong>Series clinched · {winner === 'Blue' ? blueName : redName} wins {formatName(format)} {projectedWins}–{opposingWins}.</strong></div>
+            : <div className="brief-handoff-step"><strong>Step 2 · First Selection holder</strong><span>Defaulted to the game loser; change if the series rule or organizer requires it.</span>
               <div role="group" aria-label="First Selection holder">{(['Blue', 'Red'] as const).map((side) => <button type="button" key={side} aria-pressed={holder === side}
                 className={holder === side ? `is-selected team-${side.toLowerCase()}` : ''} onClick={() => { setHolder(side); setChoiceType(''); setHolderChoice(''); setOpponentChoice('') }}>
                 {side}{winner && side !== winner ? ' · Loser default' : ''}</button>)}</div>
-            </div>
+            </div>}
+        </div>
+        {!clinched && <>
             {holder && <div className="brief-handoff-choice">
               <strong>Step 3 · {holder === 'Blue' ? blueName : redName} chooses one right</strong>
               <div role="group" aria-label="First Selection choice type">
@@ -342,7 +359,7 @@ function BriefLineup({ side, name, isMyTeam, picks }: { side: Side; name: string
     return { role, pick }
   })
   return <div className={`brief-lineup-side is-${side.toLowerCase()}`}>
-    <div className="brief-lineup-side-heading"><strong>{side} · {name}</strong>{isMyTeam && <b>MY TEAM</b>}</div>
+    <div className="brief-lineup-side-heading"><strong>{sideTeamLabel(side, name)}</strong>{isMyTeam && <b>MY TEAM</b>}</div>
     <div className="brief-lineup-picks">{lineup.map(({ role, pick }) => <div className="brief-lineup-pick" key={role}>
       {pick ? <ChampionPortrait name={pick.championName} championKey={pick.championKey} className="brief-lineup-portrait" title={pick.championName} />
         : <span className="brief-lineup-empty" aria-label={`${role} pick not set`}>—</span>}
@@ -371,14 +388,21 @@ function DamageTeam({ label, name, damage, picks }: {
   picks: BriefPick[]
 }) {
   const [activeType, setActiveType] = useState<DamageType | null>(null)
-  const [bubblePosition, setBubblePosition] = useState({ left: 12, top: 100, width: 260 })
+  const [bubblePosition, setBubblePosition] = useState<{ left: number; top: number; width: number; placement: 'above' | 'below' }>(
+    { left: 12, top: 100, width: 260, placement: 'above' },
+  )
   const total = Object.values(damage.counts).reduce((sum, count) => sum + count, 0) || 1
 
   function showBubble(type: DamageType, target: HTMLButtonElement) {
     const bounds = target.getBoundingClientRect()
     const width = Math.min(260, Math.max(1, window.innerWidth - 24))
     const left = Math.max(12, Math.min(window.innerWidth - width - 12, bounds.left + bounds.width / 2 - width / 2))
-    setBubblePosition({ left, top: Math.max(20, bounds.top - 8), width })
+    const bubbleHeight = Math.min(window.innerHeight - 24, 92 + Math.ceil(picks.filter((pick) => damageTypeForChampion(pick.championKey) === type).length / 4) * 56)
+    const above = bounds.top - 8 >= bubbleHeight + 12
+    const top = above
+      ? Math.max(bubbleHeight + 12, Math.min(window.innerHeight - 12, bounds.top - 8))
+      : Math.max(12, Math.min(window.innerHeight - bubbleHeight - 12, bounds.bottom + 8))
+    setBubblePosition({ left, top, width, placement: above ? 'above' : 'below' })
     setActiveType(type)
   }
 
@@ -399,14 +423,14 @@ function DamageTeam({ label, name, damage, picks }: {
         </button>
       })}
     </div>
-    {activeType && <div id={`${label.toLowerCase()}-damage-${damageTypeSlug(activeType)}-tip`} className="brief-damage-bubble" role="tooltip"
-      style={{ left: bubblePosition.left, top: bubblePosition.top, width: bubblePosition.width }}>
+    {activeType && createPortal(<div id={`${label.toLowerCase()}-damage-${damageTypeSlug(activeType)}-tip`} className="brief-damage-bubble" role="tooltip"
+      style={{ left: bubblePosition.left, top: bubblePosition.top, width: bubblePosition.width, transform: bubblePosition.placement === 'above' ? 'translateY(-100%)' : 'none' }}>
       <strong>{damageTypeLabels[activeType]}</strong>
       {picks.filter((pick) => damageTypeForChampion(pick.championKey) === activeType).map((pick) => <span key={pick.championKey}>
         <ChampionPortrait name={pick.championName} championKey={pick.championKey} className="brief-damage-portrait" />
         <b>{pick.championName}</b>
       </span>)}
-    </div>}
+    </div>, document.body)}
     {damage.unclassified.length > 0 && <small className="brief-unclassified">Unmapped champion damage type: {damage.unclassified.join(', ')}</small>}
   </div>
 }

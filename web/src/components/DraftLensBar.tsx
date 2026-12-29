@@ -1,6 +1,5 @@
 import InfoTip from './InfoTip'
 import type { DraftLensId, DraftLensResult } from '../lib/draftLenses'
-import type { Role } from '../lib/sliceData'
 
 const pickPills: { id: DraftLensId; label: string }[] = [
   { id: 'meta_pb', label: 'Meta (P+B)' },
@@ -15,13 +14,6 @@ const banPills: { id: DraftLensId; label: string }[] = [
   { id: 'our_comfort', label: 'Our Comfort' },
   { id: 'synergy', label: 'Duos' },
 ]
-const lensNames: Record<DraftLensId, string> = {
-  our_comfort: 'Our Comfort',
-  enemy_comfort: 'Enemy Comfort',
-  synergy: 'Duos',
-  replies: 'Replies',
-  meta_pb: 'Meta (P+B)',
-}
 const lensTipLines = [
   'Filter the Champion Pool to team comfort, high-affinity pairs, observed replies, or pick/ban presence.',
   'Lenses combine with role and text search; type an exact champion name to see it regardless of those filters.',
@@ -50,7 +42,8 @@ export default function DraftLensBar({ action, activeLens, results, repliesDisab
           const result = results[id]
           const disabled = id === 'replies' && repliesDisabled
           const urgent = id === 'enemy_comfort' && Boolean(result?.thinRoles.length)
-          const activeSignal = id === 'synergy' && Boolean(result?.hasUrgentSignal)
+          const activeSignal = id === 'synergy' ? Boolean(result?.hasUrgentSignal)
+            : id === 'replies' && !disabled && Boolean(result?.items.length)
           return <button type="button" key={id}
             className={`draft-lens-pill ${activeLens === id ? 'is-active' : ''} ${urgent ? 'is-urgent' : ''} ${activeSignal ? 'has-signal' : ''}`}
             aria-pressed={activeLens === id} disabled={disabled}
@@ -58,7 +51,7 @@ export default function DraftLensBar({ action, activeLens, results, repliesDisab
             onClick={() => onSelect(id)}>
             {urgent && <span className="draft-lens-urgent-dot" aria-label="Thin enemy comfort role" />}
             <span>{label}</span>
-            {id === 'synergy' && result?.hasUrgentSignal && <span className="draft-lens-count">{result.count}</span>}
+            {(id === 'synergy' || id === 'replies') && activeSignal && <span className="draft-lens-count">{result?.count}</span>}
           </button>
         })}
         <InfoTip metric="Draft Pool Lenses" lines={lensTipLines} details={lensTipDetails} />
@@ -67,28 +60,19 @@ export default function DraftLensBar({ action, activeLens, results, repliesDisab
   )
 }
 
-export function DraftLensStatus({ activeLens, results, activeRole, search, onClear }: {
+export function DraftLensStatus({ activeLens, results }: {
   activeLens: DraftLensId | null
   results: Partial<Record<DraftLensId, DraftLensResult>>
-  activeRole: 'ALL' | Role
-  search: string
-  onClear: () => void
 }) {
   if (!activeLens) return null
   const selectedResult = results[activeLens]
-  const selectedLabel = lensNames[activeLens]
   const replyAnchor = activeLens === 'replies' ? selectedResult?.items[0]?.anchorName : undefined
-  const replyMode = activeLens === 'replies' && selectedResult?.items[0]?.label === 'All Replies'
-    ? ' (All Replies)' : ''
-  const filterDetails = [
-    selectedLabel,
-    replyAnchor ? `vs. ${replyAnchor}${replyMode}` : '',
-    activeRole !== 'ALL' ? activeRole : '',
-    search.trim() ? `“${search.trim()}”` : '',
-  ].filter(Boolean).join(' · ')
+  const statusText = replyAnchor
+    ? `Replies vs. ${replyAnchor}${selectedResult?.items[0]?.label === 'All Replies' ? ' (All Replies)' : ''}`
+    : selectedResult && !selectedResult.items.length ? selectedResult.emptyReason : undefined
+  if (!statusText) return null
 
   return <div className="draft-lens-status" aria-live="polite">
-    <span>{filterDetails}</span>
-    <button type="button" aria-label="Clear active lens" title="Clear active lens" onClick={onClear}>×</button>
+    <span>{statusText}</span>
   </div>
 }

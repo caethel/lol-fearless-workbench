@@ -127,6 +127,12 @@ function isBoardTriggeredDuo(item: DraftLensItem) {
   return item.label === 'Breakup' || item.label === 'Match' || item.label === 'Pairs' || item.label === 'Steal'
 }
 
+export function findLiveDuoTrigger(items: readonly DraftLensItem[], championKey: string) {
+  const normalizedKey = normalizeChampionName(championKey)
+  return items.find((item) => isBoardTriggeredDuo(item)
+    && normalizeChampionName(item.championKey) === normalizedKey)
+}
+
 function baseResult(input: DraftLensInput, items: DraftLensItem[], thinRoles: Role[], emptyReason?: string): DraftLensResult {
   return {
     lensId: input.lensId,
