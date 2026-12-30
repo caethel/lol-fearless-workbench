@@ -1409,7 +1409,8 @@ function App() {
       </div>
 
       <footer className="app-footer">
-        <span>Fearless Draft Workbench was created under Riot Games&apos; &quot;Legal Jibber Jabber&quot; policy using assets owned by Riot Games. Riot Games does not endorse or sponsor this project.</span>
+        <span>Fearless Oracle isn&apos;t endorsed by Riot Games and doesn&apos;t reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.</span>
+        <span>Fearless Oracle was created under Riot Games&apos; &quot;Legal Jibber Jabber&quot; policy using assets owned by Riot Games. Riot Games does not endorse or sponsor this project.</span>
         <span>Champion portraits load from Data Dragon, with circular monogram fallbacks when offline or unmapped.</span>
       </footer>
     </main>
