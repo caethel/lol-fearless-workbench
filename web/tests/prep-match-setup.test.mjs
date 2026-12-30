@@ -17,6 +17,7 @@ try {
     gamesPlayedByYear: { 2025: 4, 2026: games2026 }, winsBySide: { Blue: 0, Red: 0 }, topPickedChampions: [] })
   const c9 = team('c9', 'Cloud9 Kia')
   const thieves = team('100t', '100 Thieves', 0)
+  const liquid = team('tl', 'Team Liquid Alienware')
   const third = team('third', 'Third Team')
   const defaultSelection = { holderTeam: 'my', choiceType: 'side', holderChoice: 'Blue', opponentChoice: 'First' }
   const renderPrep = (props = {}) => renderToStaticMarkup(React.createElement(PrepView, {
@@ -30,16 +31,16 @@ try {
   assert.match(initialHtml, /class="match-setup-card"/)
   assert.match(initialHtml, /<button[^>]*disabled=""[^>]*>Start Series Prep →<\/button>/)
   assert.doesNotMatch(initialHtml, /bento-fight|jungler-heatmap-card|Series Pool Depth/)
-  assert.doesNotMatch(initialHtml, /Load sample: Cloud9 Kia vs\. 100 Thieves/)
+  assert.doesNotMatch(initialHtml, /Load sample: Cloud9 Kia vs\. Team Liquid Alienware/)
 
-  const setupProps = { availableTeams: [c9, thieves, third], myTeam: c9, enemyTeam: thieves, setupOpen: true,
+  const setupProps = { availableTeams: [c9, thieves, liquid, third], myTeam: c9, enemyTeam: thieves, setupOpen: true,
     yearSlice: 'y2026', setupSelection: { holderTeam: 'enemy', choiceType: 'order', holderChoice: 'Second', opponentChoice: 'Blue' } }
   const selectedHtml = renderPrep(setupProps)
   const readyStartButton = selectedHtml.match(/<button[^>]*>Start Series Prep →<\/button>/)?.[0] ?? ''
   assert.ok(readyStartButton)
   assert.doesNotMatch(readyStartButton, /disabled/)
   assert.match(selectedHtml, /Cancel<\/button>/)
-  assert.match(selectedHtml, /Load sample: Cloud9 Kia vs\. 100 Thieves/)
+  assert.match(selectedHtml, /Load sample: Team Liquid Alienware vs\. Cloud9 Kia/)
   assert.match(selectedHtml, /No 2026 games for 100 Thieves; 2026 Only remains available\./)
   const yourSelect = selectedHtml.match(/<select aria-label="Your Team">([\s\S]*?)<\/select>/)?.[1] ?? ''
   const enemySelect = selectedHtml.match(/<select aria-label="Enemy Team">([\s\S]*?)<\/select>/)?.[1] ?? ''
@@ -57,6 +58,10 @@ try {
   const teams = JSON.parse(await readFile(new URL('../public/data/teams.json', import.meta.url), 'utf8'))
   const realThieves = teams.find((entry) => entry.name === '100 Thieves')
   const realC9 = teams.find((entry) => entry.name === 'Cloud9 Kia')
+  const realLiquid = teams.find((entry) => entry.name === 'Team Liquid Alienware')
+  assert.ok(realC9 && realLiquid, 'sample teams are resolved from the loaded team summary')
+  assert.match(renderPrep({ availableTeams: [realC9, realLiquid] }), /Load sample: Team Liquid Alienware vs\. Cloud9 Kia/)
+  assert.match(prepSource, /yourTeamId: sampleMyTeam\.id, enemyTeamId: sampleEnemyTeam\.id,[\s\S]*selection: \{ holderTeam: 'my', choiceType: 'side', holderChoice: 'Blue', opponentChoice: 'First' \}/)
   const locks = { rakan: 1 }
   const poolHtml = renderPrep({ setupOpen: false, myTeam: realThieves, enemyTeam: realC9,
     blueTeam: realC9, redTeam: realThieves, lockedChampions: locks, activeGame: 2, seriesFormat: 3 })

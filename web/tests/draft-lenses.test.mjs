@@ -164,7 +164,20 @@ try {
   const duoName = duoRow.match(/<span>([^<]+) \+ /)?.[1]
   const key = champions.find((entry) => entry.name === duoName)?.key
   assert.ok(key, 'duo champion key is available')
-  assert.match(prep({ [key]: 1 }), /duo-preview-row" title="Fearless locked: [^"]*G1"[\s\S]*?Locked/)
+  const lockedDuoHtml = prep({ [key]: 1 })
+  assert.match(lockedDuoHtml, /class="duo-preview-row is-locked" tabindex="0" data-tooltip="Unavailable: [^"]+ locked \(G1\)" aria-label="Unavailable: [^"]+ locked \(G1\)"/)
+  assert.match(lockedDuoHtml, /class="champion-portrait prep-duo-v2-portrait portrait-unavailable-slash"/)
+  assert.match(lockedDuoHtml, /class="duo-detail-row is-locked" tabindex="0" data-tooltip="Unavailable: [^"]+ locked \(G1\)" aria-label=/)
+  assert.match(lockedDuoHtml, /class="champion-portrait prep-detail-portrait portrait-unavailable-slash"/)
+  assert.doesNotMatch(lockedDuoHtml, /<(?:em|small)>Locked<\/(?:em|small)>/)
+  const secondName = duoRow.match(/<span>[^<]+ \+ ([^<]+)<\/span>/)?.[1]
+  const secondKey = champions.find((entry) => entry.name === secondName)?.key
+  assert.ok(secondKey, 'second duo champion key is available')
+  const firstLockedRow = lockedDuoHtml.match(/<div class="duo-preview-row is-locked"[^>]*>[\s\S]*?<\/div>/)?.[0]
+  assert.equal((firstLockedRow?.match(/portrait-unavailable-slash/g) ?? []).length, 1)
+  const bothLockedRow = prep({ [key]: 1, [secondKey]: 2 }).match(/<div class="duo-preview-row is-locked"[^>]*>[\s\S]*?<\/div>/)?.[0]
+  assert.ok(bothLockedRow?.includes(`Unavailable: ${duoName} locked (G1); ${secondName} locked (G2)`))
+  assert.equal((bothLockedRow?.match(/portrait-unavailable-slash/g) ?? []).length, 2)
 
   const metaAll = evaluate({ lensId: 'meta_pb', action: 'ban', phase: 'BP1', teams: { Blue: t1, Red: geng }, draft: [] })
   const meta2026 = evaluate({ lensId: 'meta_pb', action: 'pick', phase: 'PICK', teams: { Blue: t1, Red: geng }, yearSlice: 'y2026', draft: [] })

@@ -87,6 +87,70 @@ try {
     { id: 'A', name: 'Team A', isMyTeam: true }, { id: 'B', name: 'Team B', isMyTeam: false },
   ], champions: [], yearSlice: 'all', showExplanations: false, seriesWinnerName: 'Team A',
     seriesCompleteScore: '2–0', firstSelection, nextGameHasDraft: false, onSelectGame() {}, onContinueToPrep() {}, onStartNewSeries() {}, }
+  const tradeoffRoles = ['TOP', 'JGL', 'MID', 'BOT', 'SUP']
+  const roleStats = (roleGames) => Object.fromEntries(tradeoffRoles.map((role) => [role, {
+    games: roleGames[role] ?? 0, wins: Math.floor((roleGames[role] ?? 0) * 0.6), role_share: 0,
+    blue_games: 0, blue_wins: 0, red_games: 0, red_wins: 0,
+  }]))
+  const emptyRolePools = () => Object.fromEntries(tradeoffRoles.map((role) => [role, {}]))
+  const poolStats = (games, wins) => ({ games, wins, blue_games: games, red_games: 0 })
+  const teamAAllPools = emptyRolePools()
+  teamAAllPools.TOP = { Flex: poolStats(5, 4), Low: poolStats(4, 2) }
+  teamAAllPools.JGL = { Flex: poolStats(3, 2) }
+  const teamA2026Pools = emptyRolePools()
+  teamA2026Pools.TOP = { Flex: poolStats(2, 1), Low: poolStats(2, 1) }
+  teamA2026Pools.JGL = { Flex: poolStats(2, 1) }
+  const seriesTeamData = (id, name, allPools, yearPools = emptyRolePools(), gamesPlayed = 80, games2026 = 20) => ({
+    id, name, gamesPlayed, gamesPlayedByYear: { '2025': gamesPlayed - games2026, '2026': games2026 },
+    winsBySide: { Blue: 1, Red: 1 }, topPickedChampions: [],
+    rolePools: { all: allPools, y2026: yearPools },
+  })
+  const championsForSeries = [
+    { key: 'Flex', id: 'Flex', name: 'Flexible', allowedRoles: ['TOP', 'JGL'], totalPicks: 26, totalBans: 0,
+      picksByYear: { '2025': 26, '2026': 0 }, pickWinrate: null, pickWinCounts: { wins: 15, picks: 26 },
+      roleSplits: { all: roleStats({ TOP: 20, JGL: 6 }), y2026: roleStats({ TOP: 20, JGL: 6 }) } },
+    { key: 'Low', id: 'Low', name: 'Low Sample', allowedRoles: ['TOP'], totalPicks: 16, totalBans: 0,
+      picksByYear: { '2025': 16, '2026': 0 }, pickWinrate: null, pickWinCounts: { wins: 8, picks: 16 },
+      roleSplits: { all: roleStats({ TOP: 16 }), y2026: roleStats({ TOP: 16 }) } },
+  ]
+  const twoGameSeriesProps = { ...seriesProps, activeGame: 2, games: [
+    { game: 1, picks: [{ championKey: 'Flex', championName: 'Flexible', role: 'TOP', teamId: 'B', teamName: 'Team B' }] },
+    { game: 2, picks: [{ championKey: 'Low', championName: 'Low Sample', role: 'TOP', teamId: 'B', teamName: 'Team B' }] },
+  ], teams: [
+    { id: 'A', name: 'Team A', data: seriesTeamData('A', 'Team A', teamAAllPools, teamA2026Pools), isMyTeam: true },
+    { id: 'B', name: 'Team B', data: seriesTeamData('B', 'Team B', Object.assign(emptyRolePools(), {
+      TOP: { Low: poolStats(3, 2) },
+    }), emptyRolePools(), 30, 0), isMyTeam: false },
+  ], champions: championsForSeries, winnerLogged: true, yearSlice: 'all' }
+  const coreSeriesHtml = renderToStaticMarkup(React.createElement(SeriesView, twoGameSeriesProps))
+  assert.equal((coreSeriesHtml.match(/data-comfort-chip/g) ?? []).length, 1, 'Core view keeps the flex champion deduplicated and excludes low sample')
+  assert.match(coreSeriesHtml, /8g \/ 80g · 10\.0% of team games/, 'tooltip shows exact ten percent')
+  assert.match(coreSeriesHtml, /80g · ≥8g/)
+  assert.match(coreSeriesHtml, /30g · ≥4g/)
+  assert.match(coreSeriesHtml, /Core \(≥10% of team&#x27;s games, min 4g All \/ 3g 2026\)/)
+  assert.match(coreSeriesHtml, /data-tooltip="[^"]*Flexible[^"]*TOP:[^"]*JGL:[^"]*"/s, 'tooltip exposes full champion and per-role records')
+  assert.match(coreSeriesHtml, /series-comfort-chip-flex">\+1<\/i>/, 'multi-role champion gets one compact flex marker')
+  assert.match(coreSeriesHtml, /aria-pressed="false" aria-label="All eliminated comfort picks"[^>]*>All<\/button>/, 'All mode is available beside the default Core view')
+  assert.match(seriesSource, /CORE_MIN_TEAM_SHARE = 0\.10/)
+  assert.match(seriesSource, /CORE_MIN_GAMES_ALL = 4/)
+  assert.match(seriesSource, /CORE_MIN_GAMES_2026 = 3/)
+  assert.match(seriesSource, /groupComfortRows\(rows, roleFilter\)[\s\S]*filterComfortGroupsForView\(groupedRows, comfortView, yearSlice, teamGames\)/)
+  assert.match(seriesSource, /championGames \* 10 >= teamGames/)
+  assert.match(seriesSource, /onClick=\{\(\) => setComfortView\(view\)\}/, 'the Core / All controls switch the displayed group')
+  const coreChipMarkup = coreSeriesHtml.match(/<div class="series-comfort-chip"[\s\S]*?<\/div>/)?.[0] ?? ''
+  assert.match(coreChipMarkup, /class="champion-portrait series-portrait" title=""/)
+  assert.doesNotMatch(coreChipMarkup, /title="Flexible/, 'comfort chip portrait does not use a native title popup')
+  assert.match(coreSeriesHtml, /aria-label="Comfort pick sample filter"/)
+  assert.equal((coreSeriesHtml.match(/series-tradeoff-role-pool/g) ?? []).length, 10, 'role pool bars remain visible for all five roles on both teams')
+  assert.equal((coreSeriesHtml.match(/series-pool-critical/g) ?? []).length, 3, 'existing shrink alerts badge only qualifying role rows')
+  assert.match(coreSeriesHtml, /series-pool-fill/)
+  assert.match(coreSeriesHtml, /series-pool-tick/)
+  assert.match(coreSeriesHtml, /Locked:[^<]*|data-tooltip="[^"]*Locked:/)
+  const no2026PoolHtml = renderToStaticMarkup(React.createElement(SeriesView, { ...twoGameSeriesProps, yearSlice: 'y2026' }))
+  assert.match(no2026PoolHtml, /— No 2026 pool data\./, 'zero-sample slice is explicit rather than shown as an empty pool')
+  assert.equal((no2026PoolHtml.match(/data-comfort-chip/g) ?? []).length, 1, '2026 Core deduplicates the flex hit and excludes a two-game pick below its floor')
+  assert.match(no2026PoolHtml, /20g · ≥3g/)
+  assert.match(no2026PoolHtml, /No 2026 team games in this slice; Core hits unavailable\./)
   const blockedSeries = renderToStaticMarkup(React.createElement(SeriesView, { ...seriesProps, winnerLogged: false, seriesComplete: false }))
   assert.match(blockedSeries, /Record the game winner in 03 Brief before advancing/)
   const readySeries = renderToStaticMarkup(React.createElement(SeriesView, { ...seriesProps, winnerLogged: true, seriesComplete: false }))

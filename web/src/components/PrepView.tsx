@@ -63,31 +63,42 @@ function Tile({ title, lines, tipDetails, children, detail, className = '', expl
   detailInHeader?: boolean
 }) {
   const dialog = useRef<HTMLDialogElement>(null)
+  const closeButton = useRef<HTMLButtonElement>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
   const titleId = useId()
-  const open = () => { if (!dialog.current?.open) dialog.current?.showModal() }
+  const open = (trigger: HTMLElement) => {
+    if (dialog.current?.open) return
+    returnFocus.current = trigger
+    dialog.current?.showModal()
+    closeButton.current?.focus()
+  }
   const openFromTile = (event: MouseEvent<HTMLDivElement>) => {
-    if (!(event.target as HTMLElement).closest('button, select, input, summary, a')) open()
+    if (!(event.target as HTMLElement).closest('button, select, input, summary, a')) open(event.currentTarget)
   }
   return (
     <article className={`prep-card ${className}`}>
       <header className="prep-card-heading">
         <h2>{title}</h2>
         <InfoTip metric={title} lines={lines} details={tipDetails} />
-        {detailInHeader && <button className="prep-detail-button" type="button" onClick={open} aria-label={`View ${title} details`}>Details</button>}
+        {detailInHeader && <button className="prep-detail-button" type="button" onClick={(event) => open(event.currentTarget)} aria-label={`View ${title} details`}>Details</button>}
       </header>
       {explanation && <p className="ui-explanation coaching-caption">{explanation}</p>}
       <div className="prep-card-preview" role="button" tabIndex={0} onClick={openFromTile}
-        onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); open() } }}>
+        onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); open(event.currentTarget) } }}>
         {children}
       </div>
-      {!detailInHeader && <button className="prep-detail-button" type="button" onClick={open} aria-label={`View ${title} details`}>Details</button>}
-      <dialog ref={dialog} aria-labelledby={titleId} className={`prep-modal ${modalClassName}`} onClick={(event) => {
+      {!detailInHeader && <button className="prep-detail-button" type="button" onClick={(event) => open(event.currentTarget)} aria-label={`View ${title} details`}>Details</button>}
+      <dialog ref={dialog} aria-labelledby={titleId} className={`prep-modal ${modalClassName}`} onClose={() => {
+        const trigger = returnFocus.current
+        returnFocus.current = null
+        if (trigger?.isConnected) trigger.focus()
+      }} onClick={(event) => {
         if (event.target === event.currentTarget) dialog.current?.close()
       }}>
         <header className="prep-modal-header">
           <h2 id={titleId}>{modalTitle ?? title}</h2>
           {modalHeader}
-          <button type="button" className="prep-modal-close" onClick={() => dialog.current?.close()} aria-label={`Close ${title} details`}>×</button>
+          <button ref={closeButton} type="button" autoFocus className="prep-modal-close" onClick={() => dialog.current?.close()} aria-label={`Close ${title} details`}>×</button>
         </header>
         {detail ?? children}
       </dialog>
@@ -116,16 +127,16 @@ type SafeOpenerMatchup =
   | { kind: 'ban'; games: number; sample: number; rate: number; title: string }
   | { kind: 'shared'; games: number; title: string }
   | { kind: 'none'; title: string }
-type SafeOpenerChoice = BlindRankingRow & { matchup: SafeOpenerMatchup }
-type SafeOpenerLane = { role: Role; candidates: SafeOpenerChoice[] }
 
-function SafeOpenerTooltipTag({ label, tooltip, className, children }: {
+function SafeOpenerTooltipTag({ label, tooltip, className, children, as: Trigger = 'span', ariaLabel }: {
   label: string
-  tooltip: string
+  tooltip?: string
   className: string
   children: ReactNode
+  as?: 'span' | 'div' | 'article'
+  ariaLabel?: string
 }) {
-  const triggerRef = useRef<HTMLSpanElement>(null)
+  const triggerRef = useRef<HTMLElement>(null)
   const popupRef = useRef<HTMLSpanElement>(null)
   const [portalTarget, setPortalTarget] = useState<Element | null>(null)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -135,7 +146,7 @@ function SafeOpenerTooltipTag({ label, tooltip, className, children }: {
   const [open, setOpen] = useState(false)
   const [positioned, setPositioned] = useState(false)
   const [position, setPosition] = useState({ left: 0, top: 0, placement: 'below' as 'above' | 'below', mode: 'fixed' as 'fixed' | 'absolute' })
-  const setTriggerRef = useCallback((node: HTMLSpanElement | null) => {
+  const setTriggerRef = useCallback((node: HTMLElement | null) => {
     triggerRef.current = node
     if (node) {
       const target = node.closest('dialog') ?? document.body
@@ -148,6 +159,7 @@ function SafeOpenerTooltipTag({ label, tooltip, className, children }: {
     closeTimer.current = null
   }
   const showTooltip = () => {
+    if (!tooltip) return
     cancelClose()
     if (!open) setPositioned(false)
     setOpen(true)
@@ -204,15 +216,16 @@ function SafeOpenerTooltipTag({ label, tooltip, className, children }: {
   }, [open, tooltip])
 
   return <>
-    <span ref={setTriggerRef} className={`safe-opener-tooltip-trigger ${className}`} tabIndex={0} data-tooltip={tooltip}
-      aria-label={`${label}: ${tooltip}`} aria-describedby={open ? tooltipId : undefined}
+    <Trigger ref={setTriggerRef} className={Trigger === 'span' ? `safe-opener-tooltip-trigger ${className}` : className}
+      tabIndex={tooltip ? 0 : undefined} data-tooltip={tooltip}
+      aria-label={tooltip ? ariaLabel ?? `${label}: ${tooltip}` : undefined} aria-describedby={open && tooltip ? tooltipId : undefined}
       onPointerEnter={() => { pointerInside.current = true; showTooltip() }}
       onPointerLeave={() => { pointerInside.current = false; scheduleClose() }}
       onFocus={() => { focusInside.current = true; showTooltip() }}
       onBlur={() => { focusInside.current = false; scheduleClose() }}>
       {children}
-    </span>
-    {open && portalTarget && createPortal(
+    </Trigger>
+    {open && tooltip && portalTarget && createPortal(
       <span ref={popupRef} id={tooltipId} role="tooltip" className="safe-opener-tooltip"
         data-placement={position.placement}
         style={{ position: position.mode, left: position.left, top: position.top, visibility: positioned ? 'visible' : 'hidden' }}
@@ -481,12 +494,6 @@ function safeOpenerMatchup(row: BlindRankingRow, enemyTeam: Team | null, enemySt
   return { kind: 'none', title: 'No qualifying enemy made-ban or role-pool signal in this slice.' }
 }
 
-function safeOpenerMatchupReason(matchup: SafeOpenerMatchup) {
-  if (matchup.kind === 'ban') return `Enemy bans ${matchup.rate.toFixed(0)}% (${matchup.games}/${matchup.sample})`
-  if (matchup.kind === 'shared') return `Enemy also plays ${matchup.games}g`
-  return 'None'
-}
-
 function verifiedDuos(stats: Slice3Team | undefined) {
   return (['JGL+MID', 'BOT+SUP'] as const).flatMap((category) =>
     (stats?.verified_duos?.[category] ?? []).map((duo) => ({ ...duo, category })))
@@ -545,51 +552,6 @@ function PickOrderRows({ team, yearSlice, filter }: { team: Team | null; yearSli
   </>
 }
 
-function SafeOpenersDetail({ lanes, analytics }: { lanes: SafeOpenerLane[]; analytics: ReactNode }) {
-  const [activeTab, setActiveTab] = useState<'openers' | 'resilience'>('openers')
-  const tabId = useId()
-  return <div className="safe-openers-detail">
-    <div className="safe-openers-tabs" role="tablist" aria-label="Safe Openers details">
-      <button id={`${tabId}-openers-tab`} type="button" role="tab" aria-selected={activeTab === 'openers'}
-        aria-controls={`${tabId}-openers-panel`} tabIndex={activeTab === 'openers' ? 0 : -1}
-        onClick={() => setActiveTab('openers')}>Safe Openers</button>
-      <button id={`${tabId}-resilience-tab`} type="button" role="tab" aria-selected={activeTab === 'resilience'}
-        aria-controls={`${tabId}-resilience-panel`} tabIndex={activeTab === 'resilience' ? 0 : -1}
-        onClick={() => setActiveTab('resilience')}>Resilience (q_covered)</button>
-    </div>
-    <section id={`${tabId}-openers-panel`} role="tabpanel" aria-labelledby={`${tabId}-openers-tab`}
-      hidden={activeTab !== 'openers'} className="safe-openers-tabpanel">
-      <p className="safe-openers-engine-note ui-explanation">Ranks with the same scoring engine as Draft’s Viable Blinds.</p>
-      <div className="safe-openers-detail-grid">{lanes.map(({ role, candidates }) => (
-        <section className="safe-openers-detail-lane" key={role}>
-          <h3>{role}</h3>
-          {candidates.length ? candidates.map((candidate, index) => (
-            <article className="safe-openers-detail-row" key={candidate.championKey}>
-              <ChampionPortrait name={candidate.champ} championKey={candidate.championKey} className="prep-detail-portrait" />
-              <div className="safe-openers-detail-copy">
-                <div className="safe-openers-detail-main">
-                  <strong>{index + 1}. {candidate.champ}</strong>
-                  <span>WR {(candidate.rawWr * 100).toFixed(1)}% · {candidate.wins}–{candidate.games - candidate.wins} · {candidate.games}g · LB {candidate.wilsonLbPct.toFixed(1)}%</span>
-                </div>
-                <div className="safe-opener-chips">
-                  <span className={`safe-opener-chip is-${candidate.tierBadge.toLowerCase()}`}>{candidate.tierBadge}</span>
-                  {candidate.flexRoles.length > 0 && <span className="safe-opener-chip is-flex">Flex</span>}
-                  <SafeOpenerTooltipTag label={safeOpenerMatchupReason(candidate.matchup)} tooltip={candidate.matchup.title}
-                    className="safe-opener-chip safe-opener-matchup-tooltip">{safeOpenerMatchupReason(candidate.matchup)}</SafeOpenerTooltipTag>
-                </div>
-              </div>
-            </article>
-          )) : <p className="safe-openers-no-candidate">No open candidate.</p>}
-        </section>
-      ))}</div>
-    </section>
-    <div id={`${tabId}-resilience-panel`} role="tabpanel" aria-labelledby={`${tabId}-resilience-tab`}
-      hidden={activeTab !== 'resilience'} className="safe-openers-tabpanel safe-openers-resilience-panel">
-      {analytics}
-    </div>
-  </div>
-}
-
 function MatchSetupCard({ availableTeams, yearSlice, myTeam, enemyTeam, seriesFormat, setupSelection,
   onStartMatchSetup, onCancelMatchSetup }: {
   availableTeams: Team[]
@@ -608,8 +570,8 @@ function MatchSetupCard({ availableTeams, yearSlice, myTeam, enemyTeam, seriesFo
     yearSlice,
     selection: setupSelection,
   }))
-  const sampleMyTeam = availableTeams.find((team) => team.name === 'Cloud9 Kia')
-  const sampleEnemyTeam = availableTeams.find((team) => team.name === '100 Thieves')
+  const sampleMyTeam = availableTeams.find((team) => team.name === 'Team Liquid Alienware')
+  const sampleEnemyTeam = availableTeams.find((team) => team.name === 'Cloud9 Kia')
   const selectedMyTeam = availableTeams.find((team) => team.id === draft.yourTeamId)
   const selectedEnemyTeam = availableTeams.find((team) => team.id === draft.enemyTeamId)
   const canStart = Boolean(draft.yourTeamId && draft.enemyTeamId && draft.yourTeamId !== draft.enemyTeamId)
@@ -707,8 +669,9 @@ function MatchSetupCard({ availableTeams, yearSlice, myTeam, enemyTeam, seriesFo
 
     <footer className="match-setup-actions">
       <div>{sampleMyTeam && sampleEnemyTeam && <button type="button" className="match-setup-sample"
-        onClick={() => setDraft((current) => ({ ...current, yourTeamId: sampleMyTeam.id, enemyTeamId: sampleEnemyTeam.id }))}>
-        Load sample: Cloud9 Kia vs. 100 Thieves
+        onClick={() => setDraft((current) => ({ ...current, yourTeamId: sampleMyTeam.id, enemyTeamId: sampleEnemyTeam.id,
+          selection: { holderTeam: 'my', choiceType: 'side', holderChoice: 'Blue', opponentChoice: 'First' } }))}>
+        Load sample: {sampleMyTeam.name} vs. {sampleEnemyTeam.name}
       </button>}</div>
       <div className="match-setup-primary-actions">
         {myTeam && enemyTeam && <button type="button" className="match-setup-cancel" onClick={onCancelMatchSetup}>Cancel</button>}
@@ -761,15 +724,22 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
       matchup: safeOpenerMatchup(row, enemyTeam, enemyStats, yearSlice),
     })),
   }))
-  const safeOpenersDetail = <SafeOpenersDetail lanes={safeOpenerLanes}
-    analytics={analytics ?? <p className="prep-empty">Resilience chart unavailable.</p>} />
+  const safeOpenersDetail = <div className="safe-openers-analytics">
+    {analytics ?? <p className="prep-empty">Blindability chart unavailable.</p>}
+  </div>
   const duoFloor = 6
   const enemyDuoDisplay = getDuoDisplay(verifiedDuos(enemyStats), false, duoFloor)
   const enemyDuos = enemyDuoDisplay.rows.slice(0, 3)
   const allEnemyDuosLowSample = enemyDuos.length > 0 && enemyDuos.every((duo) => duo.games < duoFloor)
-  const duoLock = (a: string, b: string) => Object.entries(lockedChampions ?? {})
-    .filter(([key]) => [a, b].some((champion) => normalizeChampionName(champion) === normalizeChampionName(key)))
-    .map(([key, game]) => `${key} G${game}`).join(', ')
+  const duoLockGame = (key: string) => Object.entries(lockedChampions ?? {})
+    .find(([lockedKey]) => normalizeChampionName(key) === normalizeChampionName(lockedKey))?.[1]
+  const duoLockInfo = (a: { champion_key: string; champion_name: string }, b: { champion_key: string; champion_name: string }) => {
+    const locks = [a, b].flatMap((champion) => {
+      const game = duoLockGame(champion.champion_key)
+      return game === undefined ? [] : [`${champion.champion_name} locked (G${game})`]
+    })
+    return locks.length ? `Unavailable: ${locks.join('; ')}` : undefined
+  }
   const bansMade = getEnemyBanRows(enemyStats, yearData, 'made', banPhase).slice(0, 3)
   const bansFaced = getEnemyBanRows(enemyStats, yearData, 'faced', banPhase).slice(0, 3)
   const selectedPickTeam = (team: Team | null) => team ? yearData?.teams[team.id] : undefined
@@ -895,16 +865,24 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
               const rows = duoDisplay.rows.filter((duo) => duo.category === category).slice(0, showMoreDuos ? 5 : 3)
               return <div className="duo-detail-group" key={category}>
                 <h4>{category}</h4>
-                {rows.length ? <div className="duo-detail-grid">{rows.map((duo) => <article className="duo-detail-row" key={`${category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}
-                  title={duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key) ? `Fearless locked: ${duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key)}` : undefined}>
+                {rows.length ? <div className="duo-detail-grid">{rows.map((duo) => {
+                  const lockReason = duoLockInfo(duo.champion_a, duo.champion_b)
+                  const lockA = duoLockGame(duo.champion_a.champion_key) !== undefined
+                  const lockB = duoLockGame(duo.champion_b.champion_key) !== undefined
+                  return <SafeOpenerTooltipTag as="article" label="" tooltip={lockReason} ariaLabel={lockReason}
+                    className={`duo-detail-row${lockReason ? ' is-locked' : ''}`}
+                    key={`${category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}
+                  >
                   <span className="duo-detail-portraits">
-                    <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key} className="prep-detail-portrait" />
-                    <ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key} className="prep-detail-portrait" />
+                    <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key}
+                      className={`prep-detail-portrait ${lockA ? 'portrait-unavailable-slash' : ''}`} title="" />
+                    <ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key}
+                      className={`prep-detail-portrait ${lockB ? 'portrait-unavailable-slash' : ''}`} title="" />
                   </span>
                   <span className="prep-detail-copy"><strong>{duo.champion_a.champion_name} + {duo.champion_b.champion_name}</strong>
                     <span>{(duoWinRate(duo) * 100).toFixed(0)}% · {duo.wins}–{duo.games - duo.wins} · {duo.games}g</span>
-                    {duo.games < duoFloor && <small>Low sample</small>}{duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key) && <small>Locked</small>}</span>
-                </article>)}</div> : <p className="prep-empty">No verified pairs at this sample floor.</p>}
+                    {duo.games < duoFloor && <small>Low sample</small>}</span>
+                </SafeOpenerTooltipTag>})}</div> : <p className="prep-empty">No verified pairs at this sample floor.</p>}
               </div>
             })}
           </section>
@@ -1015,25 +993,33 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
             {renderBanPhaseSelector('Enemy Bans compact phase')}
             <div className="ban-preview-columns">
               <section>
-                <h3>Most Banned · {banPhaseLabel} · By %</h3>
+                <h3><span>Most Banned</span><small>{banPhaseLabel} · By %</small></h3>
                 {bansMade.length ? bansMade.map((row) => <div className="ban-preview-row" key={row.champion_key}>
                   <ChampionPortrait name={row.champion_name} championKey={row.champion_key} className="slice3-ban-portrait" />
                   <span className="ban-preview-copy"><strong>{row.champion_name}</strong>
-                    <small>{row.rate === null ? '—' : `${(row.rate * 100).toFixed(1)}%`} · {row.n}/{row.games}</small></span>
-                  <b className={`ban-preview-lift ${row.lift === null ? 'is-unavailable' : row.lift > 0 ? 'is-positive' : row.lift < 0 ? 'is-negative' : ''}`}>
-                    {row.lift === null ? 'Lift —' : `${row.lift > 0 ? '+' : ''}${row.lift.toFixed(1)} pp`}
-                  </b>
+                    <span className="ban-preview-metrics">
+                      <small>{row.rate === null ? '—' : `${(row.rate * 100).toFixed(1)}%`}</small>
+                      <b className={`ban-preview-lift ${row.lift === null ? 'is-unavailable' : row.lift > 0 ? 'is-positive' : row.lift < 0 ? 'is-negative' : ''}`}>
+                        {row.lift === null ? 'Lift —' : `${row.lift > 0 ? '+' : ''}${row.lift.toFixed(1)} pp`}
+                      </b>
+                      <span className="ban-preview-count">{row.n}/{row.games}</span>
+                    </span>
+                  </span>
                 </div>) : <p className="prep-empty">No bans.</p>}
               </section>
               <section>
-                <h3>Most Faced · {banPhaseLabel} · By %</h3>
+                <h3><span>Most Faced</span><small>{banPhaseLabel} · By %</small></h3>
                 {bansFaced.length ? bansFaced.map((row) => <div className="ban-preview-row" key={row.champion_key}>
                   <ChampionPortrait name={row.champion_name} championKey={row.champion_key} className="slice3-ban-portrait" />
                   <span className="ban-preview-copy"><strong>{row.champion_name}</strong>
-                    <small>{row.rate === null ? '—' : `${(row.rate * 100).toFixed(1)}%`} · {row.n}/{row.games}</small></span>
-                  <b className={`ban-preview-lift ${row.lift === null ? 'is-unavailable' : row.lift > 0 ? 'is-positive' : row.lift < 0 ? 'is-negative' : ''}`}>
-                    {row.lift === null ? 'Lift —' : `${row.lift > 0 ? '+' : ''}${row.lift.toFixed(1)} pp`}
-                  </b>
+                    <span className="ban-preview-metrics">
+                      <small>{row.rate === null ? '—' : `${(row.rate * 100).toFixed(1)}%`}</small>
+                      <b className={`ban-preview-lift ${row.lift === null ? 'is-unavailable' : row.lift > 0 ? 'is-positive' : row.lift < 0 ? 'is-negative' : ''}`}>
+                        {row.lift === null ? 'Lift —' : `${row.lift > 0 ? '+' : ''}${row.lift.toFixed(1)} pp`}
+                      </b>
+                      <span className="ban-preview-count">{row.n}/{row.games}</span>
+                    </span>
+                  </span>
                 </div>) : <p className="prep-empty">No bans.</p>}
               </section>
             </div>
@@ -1041,13 +1027,13 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
         )}
       </Tile>
 
-      <div className="prep-right-stack">
       <div className="prep-heatmap-shell">
         <JunglerHeatmap blueTeamId={blueTeam?.id ?? '__prep_blue__'} redTeamId={redTeam?.id ?? '__prep_red__'}
           myTeamId={myTeam?.id ?? ''} blueTeamName={blueTeam?.name ?? 'Blue'} redTeamName={redTeam?.name ?? 'Red'}
           yearSlice={yearSlice} compact />
       </div>
 
+      <div className="prep-lower-right-stack">
       <Tile title="Team Records" className="bento-matchup" lines={['Each team’s overall and side-specific win rates in the selected year slice, not head-to-head results.']}
         tipDetails={['B and R refer to the map side played; details compare each side’s record with the league side win rate.']} detailInHeader detail={(
         <div className="matchup-detail-columns">{teams.map(({ side, team }) => {
@@ -1067,12 +1053,11 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
         <div className="matchup-compact-list">{teams.map(({ side, team }) => {
           const record = team?.matchupRecord?.[yearSlice]
           return <div className={`matchup-compact-row team-${side.toLowerCase()}`} key={side}>
-            <strong>{team?.name ?? side}</strong>
+            <strong aria-label={team?.name ?? side}>{team?.name ?? side}</strong>
             {record ? <span>Overall {percent(record.overall.wins, record.overall.games)} · B {percent(record.sides.Blue.wins, record.sides.Blue.games)} · R {percent(record.sides.Red.wins, record.sides.Red.games)}</span> : <span>—</span>}
           </div>
         })}</div>
       </Tile>
-      </div>
 
       <Tile title="Fight Tendency" className="bento-fight" lines={[
         'Overall team style compared with the league in the selected year slice; not a draft-specific prediction.',
@@ -1081,10 +1066,11 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
         'Kills within 15 seconds are clustered into one engagement; rates are fights per 10 minutes of exposure, with fewer than 20 exposure minutes marked insufficient.',
         'Pace compares (team rate − league rate) / league rate for pre-15 and post-15; a difference within 3 percentage points is Balanced Pace.',
         'Ahead and behind mean more than 1,000 gold ahead or behind. Fight pace reflects both teams and their draft identities.',
-      ]} explanation="Overall team style · not a draft-specific prediction." detail={fightDetails} detailInHeader>
+      ]} detail={fightDetails} detailInHeader>
         <table className="fight-compare-table">
-          <thead><tr><th>Team</th><th>More Aggressive In</th><th>When Ahead</th><th>When Behind</th></tr></thead>
+          <thead><tr><th>Team</th><th>Pace</th><th>Ahead</th><th>Behind</th></tr></thead>
           <tbody>{teams.map(({ side, team }) => {
+            const teamName = team?.name ?? `Select ${side}`
             const profile = team ? getTeamFightProfile(profiles, yearSlice, team.id) : undefined
             const pre = profile?.buckets?.pre15
             const post = profile?.buckets?.post15
@@ -1095,19 +1081,23 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
               : preDelta === null || postDelta === null ? 'No baseline'
                 : Math.abs(preDelta - postDelta) <= 3 ? 'Balanced Pace'
                   : preDelta > postDelta ? 'Pre-15' : 'Post-15'
+            const paceDetail = preDelta === null || postDelta === null ? 'Pace baseline unavailable'
+              : `Pre-15 ${preDelta > 0 ? '+' : ''}${preDelta.toFixed(0)}%, post-15 ${postDelta > 0 ? '+' : ''}${postDelta.toFixed(0)}% versus average`
             const ahead = fightLabel(profile, 'ahead')
             const behind = fightLabel(profile, 'behind')
             return (
               <tr key={side}>
-                <th scope="row"><span className={`team-dot team-${side.toLowerCase()}`} />{team?.name ?? `Select ${side}`}</th>
-                <td><span className={`prep-tag ${tagClass(aggressive)}`}>{aggressive}</span><small>{preDelta === null || postDelta === null ? '— / —' : `${preDelta > 0 ? '+' : ''}${preDelta.toFixed(0)}% / ${postDelta > 0 ? '+' : ''}${postDelta.toFixed(0)}% vs avg`}</small></td>
-                <td><span className={`prep-tag ${tagClass(ahead)}`}>{ahead}</span></td>
-                <td><span className={`prep-tag ${tagClass(behind)}`}>{behind}</span></td>
+                <th scope="row" aria-label={teamName}><span className={`team-dot team-${side.toLowerCase()}`} /><span className="fight-team-name">{teamName}</span></th>
+                <td><SafeOpenerTooltipTag label={aggressive} tooltip={paceDetail}
+                  className={`prep-tag ${tagClass(aggressive)}`}>{aggressive}</SafeOpenerTooltipTag></td>
+                <td><span aria-label={ahead} className={`prep-tag ${tagClass(ahead)}`}>{ahead}</span></td>
+                <td><span aria-label={behind} className={`prep-tag ${tagClass(behind)}`}>{behind}</span></td>
               </tr>
             )
           })}</tbody>
         </table>
       </Tile>
+      </div>
 
       <Tile title="Enemy Core Duos" className="bento-duos" lines={[
         'Shows played JGL+MID and BOT+SUP pairs ranked by observed win rate, not inferred synergy.',
@@ -1120,21 +1110,26 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
             <div className="enemy-card-label">Enemy · {enemyTeam.name}{enemyDuoDisplay.fallback && <small> · Fallback: ≥2g{allEnemyDuosLowSample ? ' · Low sample' : ''}</small>}</div>
             <div className="prep-duo-v2-list">
               {enemyDuos.map((duo) => {
-                const lock = duoLock(duo.champion_a.champion_key, duo.champion_b.champion_key)
+                const lockReason = duoLockInfo(duo.champion_a, duo.champion_b)
+                const lockA = duoLockGame(duo.champion_a.champion_key) !== undefined
+                const lockB = duoLockGame(duo.champion_b.champion_key) !== undefined
                 const name = `${duo.champion_a.champion_name} + ${duo.champion_b.champion_name}`
-                const lockTitle = lock ? `Fearless locked: ${lock}` : undefined
-                return <div className="duo-preview-row" key={`${duo.category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}
-                  title={lockTitle}>
-                  <div className="prep-duo-v2-row" title={lockTitle}>
+                return <SafeOpenerTooltipTag as="div" label="" tooltip={lockReason} ariaLabel={lockReason}
+                  className={`duo-preview-row${lockReason ? ' is-locked' : ''}`}
+                  key={`${duo.category}:${duo.champion_a.champion_key}:${duo.champion_b.champion_key}`}
+                >
+                  <div className="prep-duo-v2-row">
                     <span className="prep-duo-v2-icons">
-                      <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key} className="prep-duo-v2-portrait" />
-                      <ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key} className="prep-duo-v2-portrait" />
+                      <ChampionPortrait name={duo.champion_a.champion_name} championKey={duo.champion_a.champion_key}
+                        className={`prep-duo-v2-portrait ${lockA ? 'portrait-unavailable-slash' : ''}`} title="" />
+                      <ChampionPortrait name={duo.champion_b.champion_name} championKey={duo.champion_b.champion_key}
+                        className={`prep-duo-v2-portrait ${lockB ? 'portrait-unavailable-slash' : ''}`} title="" />
                     </span>
                     <span className="prep-duo-v2-copy">
-                      <span className="prep-duo-v2-name" title={name}><span>{name}</span></span>
-                      <span className="prep-duo-v2-meta" title={`${name} · ${duo.category}`}>
-                        <small>{duo.category}{lock && ' · Locked'}</small>
-                        {duo.games < duoFloor && !allEnemyDuosLowSample && <em>Low sample</em>}
+                      <span className="prep-duo-v2-name"><span>{name}</span></span>
+                      <span className="prep-duo-v2-meta">
+                        <small>{duo.category}</small>
+                        {duo.games < duoFloor && <em>Low sample</em>}
                       </span>
                     </span>
                     <span className="prep-duo-v2-stats">
@@ -1142,7 +1137,7 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
                       <small>({duo.wins}–{duo.games - duo.wins} · {duo.games}g)</small>
                     </span>
                   </div>
-                </div>
+                </SafeOpenerTooltipTag>
               })}
             </div>
           </>
@@ -1182,40 +1177,53 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
         'Draft uses the same ranking: 0.60 × Wilson LB + 0.30 × log volume + 0.10 × flex. LB = conservative lower-bound win rate, z = 1.96; MIN_FLEX_SHARE = 0.10.',
         'All-years results prioritize 3+ role games in 2026, relaxing the gate to fill remaining slots. Banned, picked, and Fearless-locked champions are excluded.',
         `Ban risk requires a top-five combined enemy made ban, at least 10% of enemy games and 10 enemy games. Shared requires ${yearSlice === 'y2026' && enemySliceGames < 20 ? 1 : 2} enemy role-pool game${yearSlice === 'y2026' && enemySliceGames < 20 ? '' : 's'}; chips are omitted without enemy games.`,
-        `Tab 2 has Resilience (q_covered) and Show math inputs: shortlist n ≥ ${yearSlice === 'all' ? 20 : 8} games; scatter floor n ≥ ${yearSlice === 'all' ? 15 : 5}, also used if fewer than six qualify.`,
-        'n = games; q_covered = observed enemy-pool share. Low coverage can understate counter risk.',
-      ]} explanation="Ranks overall role outcomes (WR; n=games), pick volume/flex, and availability as a blind-pick proxy—not observed blind-pick results; n shows coverage." detail={safeOpenersDetail} detailInHeader modalClassName="safe-openers-modal">
+        `Details show Blindability 2×2 and Show math inputs: shortlist n ≥ ${yearSlice === 'all' ? 20 : 8} games; scatter floor n ≥ ${yearSlice === 'all' ? 15 : 5}, also used if fewer than six qualify.`,
+        'n = games; LB is the Wilson lower bound used in the ranking.',
+      ]} explanation="Ranks overall role outcomes (WR; n=games), pick volume/flex, and availability as a blind-pick proxy—not observed blind-pick results; n shows coverage."
+        modalTitle="Blindability 2×2" modalHeader={<div className="safe-openers-modal-info"><InfoTip metric="Blindability 2×2" lines={[
+          'Compare each pick’s results with the team’s average for that side, and see how often opponents punish it.',
+          'Larger circles mean more games; the shortlist favors stronger results with less counter risk.',
+        ]} details={[
+          'Win edge: Δ_EB = Σ(y − p_base(side)) / (n + m). y = 1 for a win and 0 for a loss; p_base is the same-slice win rate for that side; n is champion games; m is the prior-games parameter.',
+          'Downside weights only worse-than-expected results against observed enemy picks, shrunk by n_pair / (n_pair + m_pair); unobserved pairs have zero weight and q is not renormalized.',
+          'Blind score = Δ_EB − β × Downside. Older bundles use their legacy risk values; this is descriptive pro-game data, not a matchup guarantee.',
+          `Sample gates per role: scatter n ≥ ${yearSlice === 'all' ? 15 : 5}, shortlist n ≥ ${yearSlice === 'all' ? 20 : 8}. If fewer than 6 picks meet the shortlist gate, it falls back to the scatter gate. n = games.`,
+        ]} /></div>}
+        detail={safeOpenersDetail} detailInHeader modalClassName="safe-openers-modal">
         <div className="safe-openers-preview">
           <div className="safe-openers-subtitle">
             <span>{myTeam?.name ?? 'My Team'} · {yearSlice === 'y2026' ? '2026 Only' : 'All (25–26)'} · 1 per role</span>
-            {enemySliceGames === 0 && <span className="safe-openers-no-enemy" title="Enemy slice games are unavailable; matchup chips are omitted.">No enemy sample</span>}
+            {enemySliceGames === 0 && <SafeOpenerTooltipTag label="No enemy sample"
+              tooltip="Enemy slice games are unavailable; matchup chips are omitted."
+              className="safe-openers-no-enemy">No enemy sample</SafeOpenerTooltipTag>}
           </div>
-          <div className="safe-openers-preview-list" role="list" aria-label="Top Safe Opener per role">
+          <div className="prep-opener-grid" role="list" aria-label="Top Safe Opener per role">
             {safeOpenerLanes.map(({ role, candidates }) => {
               const candidate = candidates[0]
-              return <div className="safe-opener-preview-row" role="listitem" key={role}>
-                <strong className="safe-opener-role">{role}</strong>
+              return <div className="prep-opener-card" role="listitem" key={role}>
+                <strong className="prep-opener-role"><RoleIcon role={role} className="prep-opener-role-icon" />{role}</strong>
                 {candidate ? <>
-                  <ChampionPortrait name={candidate.champ} championKey={candidate.championKey} className="safe-opener-portrait" />
-                  <div className="safe-opener-preview-main">
-                    <div className="safe-opener-preview-heading">
-                      <span className="safe-opener-name">{candidate.champ}</span>
+                  <div className="prep-opener-content">
+                    <ChampionPortrait name={candidate.champ} championKey={candidate.championKey} className="prep-opener-portrait" title="" />
+                    <span className="prep-opener-name">{candidate.champ}</span>
+                    <div className="prep-opener-stats">
                       <SafeOpenerTooltipTag label={`${(candidate.rawWr * 100).toFixed(1)}% · ${candidate.games}g`}
                         tooltip={`Wilson LB ${candidate.wilsonLbPct.toFixed(1)}% · League safety`}
-                        className="safe-opener-record">
+                        className="prep-opener-record">
                         {(candidate.rawWr * 100).toFixed(1)}% · {candidate.games}g
                       </SafeOpenerTooltipTag>
+                      <span className="prep-opener-lb">LB {candidate.wilsonLbPct.toFixed(1)}%</span>
                     </div>
-                    <div className="safe-opener-chips">
-                      <span className={`safe-opener-chip is-${candidate.tierBadge.toLowerCase()}`}>{candidate.tierBadge}</span>
-                      {candidate.flexRoles.length > 0 && <span className="safe-opener-chip is-flex">Flex</span>}
+                    <div className="prep-opener-chips">
+                      <span className={`prep-opener-chip is-${candidate.tierBadge.toLowerCase()}`}>{candidate.tierBadge}</span>
+                      {candidate.flexRoles.length > 0 && <span className="prep-opener-chip is-flex">Flex</span>}
                       {candidate.matchup.kind !== 'none' && <SafeOpenerTooltipTag
                         label={candidate.matchup.kind === 'ban' ? 'Ban risk' : 'Shared'}
-                        className={`safe-opener-chip is-${candidate.matchup.kind === 'ban' ? 'ban-risk' : 'shared'}`}
+                        className={`prep-opener-chip is-${candidate.matchup.kind === 'ban' ? 'ban-risk' : 'shared'}`}
                         tooltip={candidate.matchup.title}>{candidate.matchup.kind === 'ban' ? 'Ban risk' : 'Shared'}</SafeOpenerTooltipTag>}
                     </div>
                   </div>
-                </> : <span className="safe-opener-no-candidate">No open candidate</span>}
+                </> : <span className="prep-opener-empty">No open candidate</span>}
               </div>
             })}
           </div>
@@ -1270,7 +1278,7 @@ export default function PrepView({ data, profiles, availableTeams, yearSlice, bl
           </>}
       </Tile>
 
-      <Tile title="Enemy Pick Order Habits" className="bento-pick-order" lines={[
+      <Tile title="Enemy Pick Order" className="bento-pick-order" lines={[
         'Shows when each role was picked in the global draft sequence, normalized by that role’s observed picks.',
       ]} tipDetails={[
         'Teal is global P1–P5 and amber is global P6–P10, independent of side; each role’s two shares sum to 100%.',

@@ -120,15 +120,19 @@ function ActiveVerifiedKitSynergies({ blueTeam, redTeam, blueTeamIdentity, redTe
     { side: 'Blue' as const, team: blueTeam, identity: blueTeamIdentity, picks: bluePicks },
     { side: 'Red' as const, team: redTeam, identity: redTeamIdentity, picks: redPicks },
   ]
+  const activeTeams = teams.map(({ side, team, identity, picks: sidePicks }) => {
+    const selectedKeys = new Set(sidePicks.map((pick) => normalizedChampionKey(pick.championKey)))
+    const stats = slice3?.teams[team?.id ?? identity]
+    const activeDuos = duoCategories.flatMap((category) => (stats?.verified_duos?.[category] ?? [])
+      .filter((duo) => selectedKeys.has(normalizedChampionKey(duo.champion_a.champion_key))
+        && selectedKeys.has(normalizedChampionKey(duo.champion_b.champion_key)))
+      .map((duo) => ({ duo, category })))
+    return { side, team, activeDuos }
+  })
+  const hasActiveSynergies = activeTeams.some(({ activeDuos }) => activeDuos.length > 0)
   return <section className="brief-card brief-verified-synergies-card" aria-label="Active Verified Kit Synergies">
     <div className="brief-card-heading"><h3>Active Verified Kit Synergies</h3><span>Current lineup · verified pairs only</span></div>
-    <div className="brief-verified-duo-teams">{teams.map(({ side, team, identity, picks: sidePicks }) => {
-      const selectedKeys = new Set(sidePicks.map((pick) => normalizedChampionKey(pick.championKey)))
-      const stats = slice3?.teams[team?.id ?? identity]
-      const activeDuos = duoCategories.flatMap((category) => (stats?.verified_duos?.[category] ?? [])
-        .filter((duo) => selectedKeys.has(normalizedChampionKey(duo.champion_a.champion_key))
-          && selectedKeys.has(normalizedChampionKey(duo.champion_b.champion_key)))
-        .map((duo) => ({ duo, category })))
+    {hasActiveSynergies ? <div className="brief-verified-duo-teams">{activeTeams.map(({ side, team, activeDuos }) => {
       return <section className={`brief-verified-duo-team is-${side.toLowerCase()}`} key={side}>
         <strong>{sideTeamLabel(side, team?.name ?? side)}</strong>
         {activeDuos.length ? activeDuos.map(({ duo, category }) => <article className="brief-verified-duo-row"
@@ -141,7 +145,7 @@ function ActiveVerifiedKitSynergies({ blueTeam, redTeam, blueTeamIdentity, redTe
           <small>{category} · {duo.wins}–{duo.games - duo.wins} · {duo.games}g</small>
         </article>) : <p className="brief-empty">No verified pair is active in this lineup.</p>}
       </section>
-    })}</div>
+    })}</div> : <p className="brief-empty brief-no-active-synergies">No active verified kit synergy pairs in this lineup.</p>}
   </section>
 }
 
@@ -236,12 +240,13 @@ export default function BriefView({
   return (
     <div className="brief-view">
       <header className="brief-summary-header">
-        <div><span className="brief-eyebrow">POST-DRAFT · G{game} / {formatName(format)}</span><h2>60-Second Game Recap</h2></div>
+        <div className="brief-summary-copy"><span className="brief-eyebrow">POST-DRAFT · G{game} / {formatName(format)}</span><h2>60-Second Game Recap</h2></div>
         <div className="brief-matchup">
           <span className="brief-team-name is-blue">{blueName}</span>
           <strong>VS</strong>
           <span className="brief-team-name is-red">{redName}</span>
         </div>
+        <button type="button" className="brief-copy-button" onClick={() => void copyBrief()}>{copied ? 'Copied' : 'Copy Brief'}</button>
       </header>
 
       <section className="brief-lineups" aria-label="Picked lineups">
@@ -257,14 +262,16 @@ export default function BriefView({
           <ActiveVerifiedKitSynergies blueTeam={blueTeam} redTeam={redTeam} blueTeamIdentity={blueTeamIdentity}
             redTeamIdentity={redTeamIdentity} bluePicks={bluePicks} redPicks={redPicks} slice3={slice3} />
           <section className="brief-card brief-notes-card" aria-label="Series notes and copy brief">
-            <div className="brief-card-heading"><h3>Series Notes</h3><button type="button" className="brief-copy-button" onClick={() => void copyBrief()}>{copied ? 'Copied' : 'Copy Brief'}</button></div>
+            <div className="brief-card-heading"><h3>Series Notes</h3></div>
             {priorNotes.length > 0 && <div className="brief-prior-notes">{priorNotes.map(({ game: notedGame, note: priorNote }) => <p key={notedGame}><strong>Game {notedGame}:</strong> “{priorNote}”</p>)}</div>}
-            <label className="brief-note-label">Game {game} notes:<textarea rows={3} value={note} onChange={(event) => { onNotesChange(event.target.value); setSavedNote(false) }}
+            <label className="brief-note-label"><span>Game {game} notes:</span><textarea rows={2} value={note} onChange={(event) => { onNotesChange(event.target.value); setSavedNote(false) }}
               placeholder="Plan, bad-case contingency, or next-game adaptation..." /></label>
-            {copyError && <p className="brief-copy-error" role="status">{copyError}</p>}
-            <button type="button" className="brief-note-save" onClick={() => { onNotesChange(note); setSavedNote(true); window.setTimeout(() => setSavedNote(false), 1600) }}>
-              {savedNote ? 'Saved' : 'Save Note'}
-            </button>
+            <div className="brief-note-footer">
+              {copyError ? <p className="brief-copy-error" role="status">{copyError}</p> : <span className="brief-note-hint">{savedNote ? 'Saved for this game.' : 'Updates apply to this brief.'}</span>}
+              <button type="button" className="brief-note-save" onClick={() => { onNotesChange(note); setSavedNote(true); window.setTimeout(() => setSavedNote(false), 1600) }}>
+                {savedNote ? 'Saved' : 'Save Note'}
+              </button>
+            </div>
           </section>
         </div>
       </div>
